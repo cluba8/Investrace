@@ -49,9 +49,32 @@
 
 - Node.js 22 或更高版本
 - npm
+- Python 3.11 或更高版本（默认安装 MarketCow 时需要）
 - 当前主要在 macOS 开发，并通过 Ubuntu CI 验证；券商截图 OCR 仅支持 macOS
 
-进入源码目录后执行：
+进入源码目录后执行一键安装脚本：
+
+```bash
+./scripts/install.sh
+```
+
+脚本会安装投轨的 Node.js 依赖、创建 `.env.local`，并默认安装和配置配套的 [MarketCow](https://github.com/soapjk/MarketCow) 数据服务。只要 Python 版本满足要求，脚本就会在当前用户的数据目录中创建隔离环境并通过 `pip` 安装 MarketCow，同时尝试在 `~/.local/bin` 创建 `marketcow` 命令；不要求用户安装 uv，也不会修改系统 Python。安装完成后分别启动：
+
+```bash
+# 终端 1
+./scripts/marketcow.sh start
+
+# 终端 2
+npm run dev
+```
+
+如果只想使用手工数据或接入其他 Provider，可以跳过 MarketCow：
+
+```bash
+./scripts/install.sh --without-marketcow
+```
+
+不使用 Bash 的环境也可以手工安装投轨：
 
 ```bash
 npm ci
@@ -121,18 +144,18 @@ flowchart LR
 ### 📈 可插拔数据 Provider
 
 > [!TIP]
-> **强烈建议同时安装开源项目 [MarketCow](https://github.com/soapjk/MarketCow)。** 它为投轨提供证券搜索、实时行情、汇率和正式收盘历史数据，从而启用实时风险暴露计算、自动估值及价格提醒。
+> 一键安装脚本会默认安装开源项目 [MarketCow](https://github.com/soapjk/MarketCow)。它为投轨提供证券搜索、实时行情、汇率和正式收盘历史数据，从而启用实时风险暴露计算、自动估值及价格提醒。
 
-安装并启动 MarketCow：
+如果采用手工安装流程，可以单独安装并启动 MarketCow：
 
 ```bash
 uv tool install git+https://github.com/soapjk/MarketCow.git
 marketcow start
 ```
 
-MarketCow 默认仅监听 `127.0.0.1:8790`，详细安装、升级、数据同步和 API 说明见 [MarketCow README](https://github.com/soapjk/MarketCow#readme)。
+MarketCow 默认仅监听 `127.0.0.1:8790`，详细安装、升级、数据同步和 API 说明见 [MarketCow README](https://github.com/soapjk/MarketCow#readme)。一键安装脚本会自动把 `.env.local` 配置为该地址，无需再次手工修改。
 
-投轨默认不依赖任何外部行情服务。保持以下配置即可独立使用手工持仓、决策、成交、复盘和定时提醒：
+投轨核心仍不强制依赖任何外部行情服务。使用 `--without-marketcow` 或手工安装流程时，保持以下配置即可独立使用手工持仓、决策、成交、复盘和定时提醒：
 
 ```dotenv
 MARKET_DATA_PROVIDER=disabled
