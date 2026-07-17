@@ -4,17 +4,42 @@ export const positionSchema = z.object({
   symbol: z.string().trim().min(1),
   name: z.string().trim().min(1),
   quantity: z.coerce.number().min(0),
+  costPrice: z.coerce.number().min(0).nullable().optional(),
   price: z.coerce.number().min(0),
-  marketValue: z.coerce.number().min(0),
   currency: z.string().trim().min(1).default("CNY"),
   sector: z.string().trim().optional().default(""),
 });
 
-export const portfolioInputSchema = z.object({
+export const brokerAccountInputSchema = z.object({
+  accountKey: z.string().optional(),
+  name: z.string().trim().min(1),
   cashValue: z.coerce.number().min(0),
+  cashCurrency: z.string().trim().min(1),
+  positions: z.array(positionSchema),
+});
+
+export const portfolioInputSchema = z.object({
+  cashValue: z.coerce.number().min(0).optional(),
   currency: z.string().trim().min(1).default("CNY"),
   source: z.enum(["manual", "csv", "import"]).default("manual"),
-  positions: z.array(positionSchema),
+  positions: z.array(positionSchema).optional(),
+  accounts: z.array(brokerAccountInputSchema).min(1).optional(),
+}).superRefine((value, context) => {
+  if (!value.accounts && value.cashValue == null) context.addIssue({ code: "custom", path: ["accounts"], message: "至少需要一个券商账户" });
+}).transform((value) => {
+  const accounts = value.accounts || [{ accountKey: "legacy", name: "原有账户", cashValue: value.cashValue || 0, cashCurrency: value.currency, positions: value.positions || [] }];
+  return { ...value, accounts, cashValue: accounts.reduce((sum, account) => sum + account.cashValue, 0), positions: accounts.flatMap((account) => account.positions) };
+});
+
+export const technicalAnalysisSchema = z.object({
+  enabled: z.boolean().default(false),
+  timeframe: z.string().default(""),
+  marketStructure: z.string().default(""),
+  keyLevels: z.string().default(""),
+  triggerConditions: z.string().default(""),
+  invalidationConditions: z.string().default(""),
+  exitPlan: z.string().default(""),
+  indicators: z.string().default(""),
 });
 
 export const decisionAnswersSchema = z.object({
@@ -28,20 +53,127 @@ export const decisionAnswersSchema = z.object({
   discipline: z.string().default(""),
   emotion: z.string().default("平静"),
   fundingSource: z.string().default(""),
+  whatChanged: z.string().default(""),
+  technicalAnalysis: technicalAnalysisSchema.optional(),
+});
+
+export const decisionRelationSchema = z.enum(["initial", "continuation", "stronger", "weaker", "invalidated", "valuation", "exit"]);
+
+export const stopLossPlanSchema = z.object({
+  enabled: z.boolean().default(false),
+  threshold: z.coerce.number().positive().nullable().optional(),
+  actionText: z.string().trim().default(""),
+  startsOn: z.string().default(""),
+  expiresOn: z.string().nullable().optional(),
+  emailNotification: z.boolean().default(false),
+}).superRefine((value, context) => {
+  if (!value.enabled) return;
+  if (value.threshold == null) context.addIssue({ code: "custom", path: ["threshold"], message: "请填写止损价格" });
+  if (!value.actionText) context.addIssue({ code: "custom", path: ["actionText"], message: "请写明触发后的动作" });
+  if (!value.startsOn) context.addIssue({ code: "custom", path: ["startsOn"], message: "请选择开始检查日期" });
 });
 
 export const decisionInputSchema = z.object({
   id: z.string().optional(),
+  caseId: z.string().nullable().optional(),
+  relationType: decisionRelationSchema.default("initial"),
   company: z.string().trim().min(1),
   symbol: z.string().trim().default(""),
   action: z.enum(["buy", "add", "reduce", "sell", "hold"]),
   decisionDate: z.string().min(1),
   targetWeight: z.coerce.number().min(0).max(100).nullable().optional(),
   nextReviewAt: z.string().nullable().optional(),
+  planPriceMin: z.coerce.number().positive().nullable().optional(),
+  planPriceMax: z.coerce.number().positive().nullable().optional(),
+  planQuantity: z.coerce.number().positive().nullable().optional(),
+  executionDeadline: z.string().nullable().optional(),
+  cancelConditions: z.string().default(""),
+  stopLossPlan: stopLossPlanSchema.nullable().optional(),
   answers: decisionAnswersSchema,
+}).superRefine((value, context) => {
+  if (["reduce", "sell"].includes(value.action) && value.stopLossPlan?.enabled) {
+    context.addIssue({ code: "custom", path: ["stopLossPlan", "enabled"], message: "减仓和清仓决策不适用价格止损规则" });
+  }
+  if (value.stopLossPlan?.enabled && !value.symbol) {
+    context.addIssue({ code: "custom", path: ["symbol"], message: "创建价格止损通知前必须填写证券代码" });
+  }
+});
+
+export const agentDecisionValidationInputSchema = z.object({
+  decision: decisionInputSchema,
+});
+
+export const agentPairingStartInputSchema = z.object({
+  clientId: z.string().trim().min(1).max(100),
+  label: z.string().trim().min(1).max(100),
+});
+
+export const agentPairingTokenInputSchema = z.object({
+  deviceCode: z.string().trim().min(32).max(200),
+});
+
+export const agentDecisionCommitInputSchema = z.object({
+  mode: z.enum(["draft", "finalized"]).default("draft"),
+  idempotencyKey: z.string().trim().min(8).max(200),
+  confirmation: z.object({
+    finalize: z.boolean().default(false),
+    notification: z.boolean().default(false),
+  }).default({ finalize: false, notification: false }),
+  decision: decisionInputSchema,
+}).superRefine((value, context) => {
+  if (value.mode === "finalized" && !value.confirmation.finalize) {
+    context.addIssue({ code: "custom", path: ["confirmation", "finalize"], message: "正式固化决策前必须取得用户明确确认" });
+  }
+  if (value.mode === "finalized" && value.decision.stopLossPlan?.emailNotification && !value.confirmation.notification) {
+    context.addIssue({ code: "custom", path: ["confirmation", "notification"], message: "创建邮件提醒前必须取得用户明确确认" });
+  }
+});
+
+export const notificationSettingsInputSchema = z.object({
+  email: z.string().trim().email("邮箱格式不正确").or(z.literal("")),
+  emailEnabled: z.boolean().default(true),
+});
+
+const notificationBaseSchema = z.object({
+  decisionId: z.string().nullable().optional(),
+  actionText: z.string().trim().min(1),
+  emailEnabled: z.boolean().default(true),
+});
+
+export const closeBelowNotificationInputSchema = notificationBaseSchema.extend({
+  company: z.string().trim().min(1),
+  symbol: z.string().trim().min(1),
+  ruleType: z.literal("close_below"),
+  threshold: z.coerce.number().positive(),
+  schedule: z.literal("daily_close"),
+  startsOn: z.string().min(1),
+  expiresOn: z.string().nullable().optional(),
+});
+
+export const scheduledOnceNotificationInputSchema = notificationBaseSchema.extend({
+  ruleType: z.literal("scheduled_once"),
+  scheduledAt: z.string().datetime({ offset: true }),
+  timeZone: z.string().trim().min(1).refine(isValidTimeZone, "时区必须是有效的 IANA 时区"),
+  title: z.string().trim().min(1).max(200),
+});
+
+export const notificationRuleInputSchema = z.discriminatedUnion("ruleType", [
+  closeBelowNotificationInputSchema,
+  scheduledOnceNotificationInputSchema,
+]);
+
+export const agentScheduledNotificationInputSchema = z.object({
+  idempotencyKey: z.string().trim().min(8).max(200),
+  confirmation: z.object({ notification: z.boolean().default(false) }),
+  notification: scheduledOnceNotificationInputSchema,
+}).superRefine((value, context) => {
+  if (!value.confirmation.notification) {
+    context.addIssue({ code: "custom", path: ["confirmation", "notification"], message: "创建邮件提醒前必须取得用户明确确认" });
+  }
 });
 
 export const executionInputSchema = z.object({
+  accountKey: z.string().trim().min(1).optional(),
   side: z.enum(["buy", "sell"]),
   executedAt: z.string().min(1),
   price: z.coerce.number().positive(),
@@ -50,16 +182,65 @@ export const executionInputSchema = z.object({
   note: z.string().default(""),
 });
 
+export const agentExecutionInputSchema = z.object({
+  idempotencyKey: z.string().trim().min(8).max(200),
+  confirmation: z.object({ execution: z.boolean().default(false) }),
+  execution: executionInputSchema,
+}).superRefine((value, context) => {
+  if (!value.confirmation.execution) {
+    context.addIssue({ code: "custom", path: ["confirmation", "execution"], message: "补录成交并更新持仓前必须取得用户明确确认" });
+  }
+});
+
+export const agentDraftCleanupInputSchema = z.object({
+  idempotencyKey: z.string().trim().min(8).max(200),
+  confirmation: z.object({ cleanup: z.boolean().default(false) }),
+  draftIds: z.array(z.string().uuid()).min(1).max(100),
+}).superRefine((value, context) => {
+  if (!value.confirmation.cleanup) {
+    context.addIssue({ code: "custom", path: ["confirmation", "cleanup"], message: "删除草稿并修复前序关系前必须取得用户明确确认" });
+  }
+});
+
 export const reviewInputSchema = z.object({
   reviewType: z.enum(["periodic", "event", "exit"]),
   reviewedAt: z.string().min(1),
   thesisStatus: z.enum(["stronger", "unchanged", "weaker", "broken"]),
   outcome: z.string().trim().min(1),
   lessons: z.string().default(""),
+  nextAction: z.enum(["hold", "add", "reduce", "exit", "observe"]),
+  judgmentScore: z.coerce.number().int().min(1).max(5),
+  executionScore: z.coerce.number().int().min(1).max(5),
+  resultScore: z.coerce.number().int().min(1).max(5),
+  luckScore: z.coerce.number().int().min(1).max(5),
   nextReviewAt: z.string().nullable().optional(),
+}).superRefine((value, context) => {
+  if (value.reviewType !== "exit" && !value.nextReviewAt) {
+    context.addIssue({ code: "custom", path: ["nextReviewAt"], message: "非退出复盘必须安排下次复查" });
+  }
 });
+
+export const correctionInputSchema = z.object({
+  recordType: z.enum(["execution", "review"]),
+  recordId: z.string().min(1),
+  reason: z.string().trim().min(1),
+  correctedData: z.record(z.string(), z.union([z.string(), z.number(), z.null()])),
+});
+
+export const voidDecisionInputSchema = z.object({ reason: z.string().trim().min(1) });
 
 export type PortfolioInput = z.infer<typeof portfolioInputSchema>;
 export type DecisionInput = z.infer<typeof decisionInputSchema>;
+export type AgentDecisionCommitInput = z.infer<typeof agentDecisionCommitInputSchema>;
 export type ExecutionInput = z.infer<typeof executionInputSchema>;
+export type AgentExecutionInput = z.infer<typeof agentExecutionInputSchema>;
+export type AgentDraftCleanupInput = z.infer<typeof agentDraftCleanupInputSchema>;
 export type ReviewInput = z.infer<typeof reviewInputSchema>;
+export type CorrectionInput = z.infer<typeof correctionInputSchema>;
+export type NotificationRuleInput = z.infer<typeof notificationRuleInputSchema>;
+export type ScheduledOnceNotificationInput = z.infer<typeof scheduledOnceNotificationInputSchema>;
+export type AgentScheduledNotificationInput = z.infer<typeof agentScheduledNotificationInputSchema>;
+
+function isValidTimeZone(value: string) {
+  try { new Intl.DateTimeFormat("en", { timeZone: value }).format(); return true; } catch { return false; }
+}

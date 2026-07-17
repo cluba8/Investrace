@@ -1,0 +1,575 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildApp, marketQuoteMatches, mergeMarketSearchResults, searchSymbolCandidate } from "./index";
+import {createDisabledMarketDataProvider} from "./market-data";
+
+const apps: FastifyInstance[] = [];
+
+afterEach(async () => {
+  await Promise.all(apps.splice(0).map((app) => app.close()));
+});
+
+async function testApp() {
+  const app = await buildApp({ databasePath: ":memory:" });
+  apps.push(app);
+  return app;
+}
+
+async function agentTestApp() {
+  const app = await buildApp({ databasePath: ":memory:", agentApiToken: "test-agent-token" });
+  apps.push(app);
+  return app;
+}
+
+const agentHeaders = { authorization: "Bearer test-agent-token", "x-agent-client-id": "vitest-agent" };
+
+async function notificationTestApp(deliveries:Array<{to:string;subject:string;text:string}>=[]) {
+  const app=await buildApp({databasePath:":memory:",notificationDependencies:{observeClose:async()=>({sessionDate:"2026-07-15",close:117,currency:"USD",asOf:"2026-07-15T20:00:00Z"}),deliverEmail:async message=>{deliveries.push(message);}}});
+  apps.push(app);return app;
+}
+
+async function createPortfolio(app: FastifyInstance) {
+  return app.inject({
+    method: "POST",
+    url: "/api/portfolio/snapshots",
+    payload: { cashValue: 100000, currency: "USD", source: "manual", positions: [] },
+  });
+}
+
+const completeDecision = {
+  company: "示例公司",
+  symbol: "EXAMPLE",
+  action: "buy",
+  decisionDate: "2026-07-14",
+  targetWeight: 10,
+  nextReviewAt: "2026-10-14",
+  planPriceMin: 90,
+  planPriceMax: 105,
+  planQuantity: 100,
+  executionDeadline: "2026-07-21",
+  cancelConditions: "基本面出现重大不利变化。",
+  answers: {
+    thesis: "长期竞争优势仍在扩大。",
+    whyNow: "估值进入可接受区间。",
+    opportunityCost: "优于继续持有现金。",
+    marketContext: "无直接影响。",
+    baseCase: "未来三年稳健增长。",
+    downside: "需求放缓会降低回报。",
+    invalidation: "核心客户持续流失。",
+    discipline: "证伪条件触发时退出。",
+    emotion: "平静",
+    fundingSource: "现有现金",
+  },
+};
+
+describe("Investrace API", () => {
+  it("exposes disabled market capabilities while keeping saved portfolio search available",async()=>{
+    const app=await buildApp({databasePath:":memory:",marketDataProvider:createDisabledMarketDataProvider()});apps.push(app);
+    expect((await app.inject({method:"GET",url:"/api/market/capabilities"})).json()).toMatchObject({mode:"disabled",capabilities:{quotes:false,fx:false,history:false}});
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"local",name:"手工账户",cashValue:0,cashCurrency:"CNY",positions:[{symbol:"LOCAL",name:"本地标的",quantity:1,price:10,currency:"CNY"}]}]}});
+    const search=await app.inject({method:"GET",url:"/api/market/search?q=LOCAL"});
+    expect(search.statusCode).toBe(200);expect(search.json().items).toEqual([expect.objectContaining({symbol:"LOCAL",source:"portfolio",priceMode:"saved"})]);
+  });
+  it("keeps the website unauthenticated while protecting Agent API routes separately", async () => {
+    const app = await testApp();
+    expect((await app.inject({ method: "GET", url: "/api/health" })).statusCode).toBe(200);
+    const disabled = await app.inject({ method: "GET", url: "/api/agent/v1/context" });
+    expect(disabled.statusCode).toBe(401);
+    expect(disabled.json()).toMatchObject({ code: "agent_pairing_required" });
+
+    const protectedApp = await agentTestApp();
+    expect((await protectedApp.inject({ method: "GET", url: "/api/agent/v1/context" })).statusCode).toBe(401);
+    const context = await protectedApp.inject({ method: "GET", url: "/api/agent/v1/context", headers: agentHeaders });
+    expect(context.statusCode).toBe(200);
+    expect(context.json()).toMatchObject({ apiVersion: "v1", ownerMode: "local-single-user", agent: { clientId: "vitest-agent" } });
+  });
+
+  it("pairs an Agent through browser approval and supports revocation without manual tokens", async () => {
+    const app = await testApp();
+    const started = await app.inject({ method: "POST", url: "/api/agent/v1/pairing/start", payload: { clientId: "codex-test", label: "Codex 测试" } });
+    expect(started.statusCode).toBe(201);
+    expect(started.json()).toMatchObject({ userCode: expect.stringMatching(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/), verificationUri: expect.stringContaining("/agent-access?code=") });
+
+    const pending = await app.inject({ method: "POST", url: "/api/agent/v1/pairing/token", payload: { deviceCode: started.json().deviceCode } });
+    expect(pending.statusCode).toBe(202);
+    expect(pending.json()).toEqual({ status: "authorization_pending" });
+    const pairing = await app.inject({ method: "GET", url: `/api/agent-access/pairings/${started.json().userCode}` });
+    expect(pairing.json()).toMatchObject({ clientId: "codex-test", label: "Codex 测试", status: "pending", scopes: ["journal:full_access"] });
+    expect((await app.inject({ method: "POST", url: `/api/agent-access/pairings/${started.json().userCode}/approve` })).statusCode).toBe(200);
+
+    const exchanged = await app.inject({ method: "POST", url: "/api/agent/v1/pairing/token", payload: { deviceCode: started.json().deviceCode } });
+    expect(exchanged.statusCode).toBe(200);
+    expect(exchanged.json().accessToken).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+    const authorization = { authorization: `Bearer ${exchanged.json().accessToken}` };
+    expect((await app.inject({ method: "GET", url: "/api/agent/v1/context", headers: authorization })).statusCode).toBe(200);
+    const tokens = (await app.inject({ method: "GET", url: "/api/agent-access/tokens" })).json();
+    expect(tokens.items).toEqual([expect.objectContaining({ clientId: "codex-test", label: "Codex 测试", status: "active", lastUsedAt: expect.any(String) })]);
+    expect((await app.inject({ method: "POST", url: `/api/agent-access/tokens/${tokens.items[0].id}/revoke` })).statusCode).toBe(200);
+    const revoked = await app.inject({ method: "GET", url: "/api/agent/v1/context", headers: authorization });
+    expect(revoked.statusCode).toBe(401);
+    expect(revoked.json()).toMatchObject({ code: "agent_pairing_required" });
+  });
+
+  it("validates, finalizes, creates a notification, and replays Agent requests idempotently", async () => {
+    const app = await agentTestApp();
+    await createPortfolio(app);
+    await app.inject({ method: "PUT", url: "/api/notification-settings", payload: { email: "owner@example.com", emailEnabled: true } });
+    const decision = { ...completeDecision, stopLossPlan: { enabled: true, threshold: 88, actionText: "卖出计划仓位", startsOn: "2026-07-16", expiresOn: null, emailNotification: true } };
+
+    const validation = await app.inject({ method: "POST", url: "/api/agent/v1/decisions/validate", headers: agentHeaders, payload: { decision } });
+    expect(validation.statusCode).toBe(200);
+    expect(validation.json()).toMatchObject({ readiness: { ready: true }, notification: { requested: true, threshold: 88 } });
+
+    const payload = { mode: "finalized", idempotencyKey: "decision-example-20260716", confirmation: { finalize: true, notification: true }, decision };
+    const created = await app.inject({ method: "POST", url: "/api/agent/v1/decisions", headers: agentHeaders, payload });
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ status: "finalized", replayed: false, notification: { created: true, emailEnabled: true } });
+    expect(created.json().contentHash).toMatch(/^[a-f0-9]{64}$/);
+
+    const replayed = await app.inject({ method: "POST", url: "/api/agent/v1/decisions", headers: agentHeaders, payload });
+    expect(replayed.statusCode).toBe(200);
+    expect(replayed.json()).toMatchObject({ id: created.json().id, replayed: true });
+    const bootstrap = (await app.inject({ method: "GET", url: "/api/bootstrap" })).json();
+    expect(bootstrap.decisions).toHaveLength(1);
+    const notifications = (await app.inject({ method: "GET", url: "/api/notifications" })).json();
+    expect(notifications.items).toHaveLength(1);
+    expect(notifications.items[0]).toMatchObject({ decisionId: created.json().id, threshold: 88, status: "active" });
+
+    const conflicting = await app.inject({ method: "POST", url: "/api/agent/v1/decisions", headers: agentHeaders, payload: { ...payload, decision: { ...decision, company: "另一家公司" } } });
+    expect(conflicting.statusCode).toBe(409);
+    expect(conflicting.json()).toMatchObject({ code: "idempotency_conflict" });
+  });
+
+  it("requires separate confirmation for finalization and notification writes", async () => {
+    const app = await agentTestApp();
+    await createPortfolio(app);
+    const decision = { ...completeDecision, stopLossPlan: { enabled: true, threshold: 88, actionText: "卖出计划仓位", startsOn: "2026-07-16", emailNotification: true } };
+    const missingFinalize = await app.inject({ method: "POST", url: "/api/agent/v1/decisions", headers: agentHeaders, payload: { mode: "finalized", idempotencyKey: "missing-finalize-confirmation", confirmation: { finalize: false, notification: true }, decision } });
+    expect(missingFinalize.statusCode).toBe(400);
+    expect(missingFinalize.json().issues).toEqual(expect.arrayContaining([expect.objectContaining({ path: ["confirmation", "finalize"] })]));
+    const missingNotification = await app.inject({ method: "POST", url: "/api/agent/v1/decisions", headers: agentHeaders, payload: { mode: "finalized", idempotencyKey: "missing-notify-confirmation", confirmation: { finalize: true, notification: false }, decision } });
+    expect(missingNotification.statusCode).toBe(400);
+    expect(missingNotification.json().issues).toEqual(expect.arrayContaining([expect.objectContaining({ path: ["confirmation", "notification"] })]));
+  });
+
+  it("deletes explicitly confirmed drafts without deleting finalized decisions",async()=>{
+    const app=await agentTestApp();await createPortfolio(app);
+    const finalizedPayload={mode:"finalized",idempotencyKey:"cleanup-finalized-seed",confirmation:{finalize:true,notification:false},decision:completeDecision};
+    const finalized=await app.inject({method:"POST",url:"/api/agent/v1/decisions",headers:agentHeaders,payload:finalizedPayload});
+    const context=(await app.inject({method:"GET",url:"/api/agent/v1/context",headers:agentHeaders})).json();
+    const caseId=context.investmentCases[0].id;
+    const draftDecision={...completeDecision,caseId,relationType:"continuation",answers:{...completeDecision.answers,whatChanged:"草稿修订"}};
+    const draftOne=await app.inject({method:"POST",url:"/api/agent/v1/decisions",headers:agentHeaders,payload:{mode:"draft",idempotencyKey:"cleanup-draft-one",confirmation:{finalize:false,notification:false},decision:draftDecision}});
+    const draftTwo=await app.inject({method:"POST",url:"/api/agent/v1/decisions",headers:agentHeaders,payload:{mode:"draft",idempotencyKey:"cleanup-draft-two",confirmation:{finalize:false,notification:false},decision:draftDecision}});
+    const cleanupPayload={idempotencyKey:"cleanup-drafts-confirmed",confirmation:{cleanup:true},draftIds:[draftOne.json().id,draftTwo.json().id]};
+    const cleanup=await app.inject({method:"POST",url:"/api/agent/v1/decisions/cleanup-drafts",headers:agentHeaders,payload:cleanupPayload});
+    expect(cleanup.statusCode).toBe(200);expect(cleanup.json()).toMatchObject({deletedDraftIds:cleanupPayload.draftIds,pointerRepairs:[],replayed:false,auditRequestId:expect.any(String)});
+    const refreshed=(await app.inject({method:"GET",url:"/api/agent/v1/context",headers:agentHeaders})).json();
+    expect(refreshed.recentDecisions.map((item:{id:string})=>item.id)).toEqual([finalized.json().id]);
+    const replay=await app.inject({method:"POST",url:"/api/agent/v1/decisions/cleanup-drafts",headers:agentHeaders,payload:cleanupPayload});
+    expect(replay.statusCode).toBe(200);expect(replay.json()).toMatchObject({deletedDraftIds:cleanupPayload.draftIds,replayed:true});
+  });
+
+  it("lets an authorized Agent idempotently record a confirmed execution and update the portfolio snapshot",async()=>{
+    const app=await agentTestApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"primary",name:"主账户",cashValue:1000,cashCurrency:"USD",positions:[]}]}});
+    const created=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,symbol:"EXAMPLE",company:"Example Corp",planQuantity:2}});const decisionId=created.json().id;
+    await app.inject({method:"POST",url:`/api/decisions/${decisionId}/finalize`});
+    const execution={accountKey:"primary",side:"buy",executedAt:"2026-07-17T09:31:00+08:00",price:120,quantity:2,fees:1,note:"Agent 补录"};
+    const denied=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload:{idempotencyKey:"example-execution-denied",confirmation:{execution:false},execution}});
+    expect(denied.statusCode).toBe(400);expect(denied.json().issues).toEqual(expect.arrayContaining([expect.objectContaining({path:["confirmation","execution"]})]));
+    const payload={idempotencyKey:"example-execution-20260717",confirmation:{execution:true},execution};
+    const result=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload});
+    expect(result.statusCode).toBe(201);expect(result.json()).toMatchObject({decisionId,replayed:false,execution:{accountKey:"primary",side:"buy",price:120,quantity:2,fees:1},executionProgress:{executedQuantity:2,plannedQuantity:2,completionPercent:100},portfolio:{accounts:[{accountKey:"primary",cashValue:759,positions:[{symbol:"EXAMPLE",quantity:2,costPrice:120.5}]}]},auditRequestId:expect.any(String)});
+    expect(result.json().portfolioSnapshotId).not.toBe(result.json().portfolioBeforeSnapshotId);
+    const replay=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload});
+    expect(replay.statusCode).toBe(200);expect(replay.json()).toMatchObject({id:result.json().id,replayed:true});
+    const detail=(await app.inject({method:"GET",url:`/api/decisions/${decisionId}`})).json();expect(detail.executions).toHaveLength(1);expect(detail.executions[0]).toMatchObject({quantity:2,price:120,note:"Agent 补录"});
+    const latest=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().portfolio;expect(latest.id).toBe(result.json().portfolioSnapshotId);expect(latest.positions[0]).toMatchObject({symbol:"EXAMPLE",quantity:2,cost_price:120.5});
+    const conflict=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload:{...payload,execution:{...execution,quantity:3}}});expect(conflict.statusCode).toBe(409);expect(conflict.json()).toMatchObject({code:"idempotency_conflict"});
+  });
+
+  it("rejects execution writes when the Agent token lacks execution:write",async()=>{
+    const app=await buildApp({databasePath:":memory:",agentApiToken:"read-only-token",agentApiTokenScopes:["context:read"]});apps.push(app);
+    const response=await app.inject({method:"POST",url:"/api/agent/v1/decisions/missing/executions",headers:{authorization:"Bearer read-only-token"},payload:{idempotencyKey:"scope-denied-execution",confirmation:{execution:true},execution:{side:"buy",executedAt:"2026-07-17T09:31:00+08:00",price:1,quantity:1,fees:0,note:""}}});
+    expect(response.statusCode).toBe(403);expect(response.json()).toMatchObject({code:"agent_scope_required",requiredScope:"journal:full_access"});
+  });
+
+  it("updates broker cash by the sale proceeds when an Agent records an execution",async()=>{
+    const app=await agentTestApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"broker-us",name:"示例券商",cashValue:25,cashCurrency:"USD",positions:[{symbol:"EXAMPLE",name:"Example Corp",quantity:1,costPrice:35,price:40,currency:"USD",sector:"科技"}]}]}});
+    const decision=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,company:"Example Corp",symbol:"EXAMPLE",action:"sell",targetWeight:0,planQuantity:1}});const decisionId=decision.json().id;await app.inject({method:"POST",url:`/api/decisions/${decisionId}/finalize`});
+    const result=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload:{idempotencyKey:"example-sale",confirmation:{execution:true},execution:{accountKey:"broker-us",side:"sell",executedAt:"2026-07-17T09:30:00+08:00",price:40,quantity:1,fees:0,note:"示例卖出"}}});
+    expect(result.statusCode).toBe(201);expect(result.json()).toMatchObject({portfolio:{accounts:[{accountKey:"broker-us",cashValue:65,positions:[]}]}});
+    const latest=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().portfolio;expect(latest.accounts[0]).toMatchObject({account_key:"broker-us",cash_value:65,positions:[]});
+  });
+
+  it("persists exchange rates and refreshes them only after seven days",async()=>{
+    let now=new Date("2026-07-16T00:00:00.000Z");let fetches=0;
+    const app=await buildApp({databasePath:":memory:",marketFxNow:()=>now,marketFxFetcher:async()=>{fetches+=1;return {ratesPerUsd:{USD:1,CNY:7+fetches/10,HKD:7.8},asOf:now.toISOString(),source:"test-fx",cached:false};}});apps.push(app);
+    const first=(await app.inject({method:"GET",url:"/api/market/fx"})).json();
+    expect(first).toMatchObject({ratesPerUsd:{CNY:7.1},fetchedAt:"2026-07-16T00:00:00.000Z",cached:false,stale:false});expect(fetches).toBe(1);
+    now=new Date("2026-07-22T23:59:59.000Z");const withinWeek=(await app.inject({method:"GET",url:"/api/market/fx"})).json();
+    expect(withinWeek).toMatchObject({ratesPerUsd:{CNY:7.1},fetchedAt:"2026-07-16T00:00:00.000Z",cached:true,stale:false});expect(fetches).toBe(1);
+    now=new Date("2026-07-23T00:00:01.000Z");const refreshed=(await app.inject({method:"GET",url:"/api/market/fx"})).json();
+    expect(refreshed).toMatchObject({ratesPerUsd:{CNY:7.2},fetchedAt:"2026-07-23T00:00:01.000Z",cached:false,stale:false});expect(fetches).toBe(2);
+  });
+
+  it("stores portfolio snapshots in SQLite and returns them from bootstrap", async () => {
+    const app = await testApp();
+    const saved = await app.inject({
+      method: "POST",
+      url: "/api/portfolio/snapshots",
+      payload: {
+        cashValue: 100,
+        currency: "CNY",
+        source: "manual",
+        positions: [{
+          symbol: "EXAMPLE",
+          name: "示例公司",
+          quantity: 1,
+          costPrice: 80,
+          price: 100,
+          marketValue: 0,
+          currency: "CNY",
+          sector: "测试",
+        }],
+      },
+    });
+    expect(saved.statusCode).toBe(201);
+    expect(saved.json()).toMatchObject({ total_value: 200, cash_value: 100 });
+
+    const bootstrap = await app.inject({ method: "GET", url: "/api/bootstrap" });
+    expect(bootstrap.statusCode).toBe(200);
+    expect(bootstrap.json().portfolio.positions[0]).toMatchObject({ symbol: "EXAMPLE", cost_price: 80, weight: 50 });
+  });
+
+  it("stores separate broker accounts and aggregates cash and positions by currency", async () => {
+    const app = await testApp();
+    const position = (symbol: string, name: string, currency: string, marketValue: number) => ({ symbol, name, quantity: 1, price: marketValue, marketValue, currency, sector: "" });
+    const saved = await app.inject({ method: "POST", url: "/api/portfolio/snapshots", payload: {
+      currency: "CNY", source: "manual", accounts: [
+        { accountKey: "broker-cn-one", name: "示例券商一", cashValue: 1000, cashCurrency: "CNY", positions: [position("EXAMPLE.CN", "示例公司甲", "CNY", 2000)] },
+        { accountKey: "broker-cn-two", name: "示例券商二", cashValue: 500, cashCurrency: "CNY", positions: [] },
+        { accountKey: "broker-us", name: "示例券商三", cashValue: 100, cashCurrency: "USD", positions: [position("EXAMPLE", "Example Corp", "USD", 1000)] },
+      ],
+    }});
+    expect(saved.statusCode).toBe(201);
+    expect(saved.json().accounts).toHaveLength(3);
+    expect(saved.json().totals_by_currency).toEqual({ CNY: 3500, USD: 1100 });
+    expect(saved.json().positions).toEqual(expect.arrayContaining([expect.objectContaining({ account_name: "示例券商一" }), expect.objectContaining({ account_name: "示例券商三" })]));
+  });
+
+  it("returns the frozen full-portfolio snapshot with decision details",async()=>{
+    const app=await testApp();
+    const position=(quantity:number,price:number)=>({symbol:"AAPL",name:"Apple",quantity,costPrice:price-10,price,marketValue:quantity*price,currency:"USD",sector:"科技"});
+    const original=await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"one",name:"券商一",cashValue:100,cashCurrency:"USD",positions:[position(2,200)]},{accountKey:"two",name:"券商二",cashValue:50,cashCurrency:"USD",positions:[position(3,200)]}]}});
+    const created=await app.inject({method:"POST",url:"/api/decisions",payload:completeDecision});
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"one",name:"券商一",cashValue:999,cashCurrency:"USD",positions:[]}]}});
+    const detail=(await app.inject({method:"GET",url:`/api/decisions/${created.json().id}`})).json();
+    expect(detail.portfolioSnapshot).toMatchObject({id:original.json().id,totals_by_currency:{USD:1150}});
+    expect(detail.portfolioSnapshot.accounts).toHaveLength(2);
+    expect(detail.portfolioSnapshot.positions).toEqual(expect.arrayContaining([expect.objectContaining({account_name:"券商一",symbol:"AAPL",quantity:2}),expect.objectContaining({account_name:"券商二",symbol:"AAPL",quantity:3})]));
+  });
+
+  it("rejects a quote returned from the wrong market", () => {
+    expect(marketQuoteMatches("600519.SH", { symbol: "600519", exchange: "XSHG" })).toBe(true);
+    expect(marketQuoteMatches("513180.SH", { symbol: "513180.SH", exchange: "XSHG" })).toBe(true);
+    expect(marketQuoteMatches("0700.HK", { symbol: "000700", exchange: "XSHE" })).toBe(false);
+    expect(marketQuoteMatches("0700.HK", { symbol: "0700.HK", market: "HK", exchange: "HKG" })).toBe(true);
+    expect(marketQuoteMatches("AAPL", { symbol: "AAPL", market: "US", exchange: "NMS" })).toBe(true);
+    expect(marketQuoteMatches("BRK.B", { symbol: "BRK-B", market: "US", exchange: "NYQ" })).toBe(true);
+  });
+
+  it("normalizes market search symbols", () => {
+    expect(searchSymbolCandidate("600519")).toBe("600519.SH");
+    expect(searchSymbolCandidate("000001")).toBe("000001.SZ");
+    expect(searchSymbolCandidate("0700")).toBe("0700.HK");
+    expect(searchSymbolCandidate("AAPL")).toBe("AAPL");
+  });
+
+  it("keeps live search prices ahead of saved and catalog prices", () => {
+    const live={symbol:"600036.SH",price:37.76,priceMode:"realtime"};
+    const saved={symbol:"600036.SH",price:37.65,priceMode:"saved"};
+    const snapshot={symbol:"600036.SH",price:37.65,priceMode:"snapshot"};
+    expect(mergeMarketSearchResults([live],[saved],[snapshot])).toEqual([live]);
+  });
+
+  it("applies executions to the selected broker with weighted cost and immutable snapshots", async () => {
+    const app = await testApp();
+    await app.inject({ method: "POST", url: "/api/portfolio/snapshots", payload: {
+      currency: "CNY", source: "manual", accounts: [{ accountKey: "broker", name: "测试券商", cashValue: 10000, cashCurrency: "USD", positions: [{ symbol: "EXAMPLE", name: "示例公司", quantity: 100, costPrice: 20, price: 25, marketValue: 2500, currency: "USD", sector: "" }] }],
+    }});
+    const created = await app.inject({ method: "POST", url: "/api/decisions", payload: completeDecision });
+    const decisionId = created.json().id;
+    await app.inject({ method: "POST", url: `/api/decisions/${decisionId}/finalize` });
+
+    const bought = await app.inject({ method: "POST", url: `/api/decisions/${decisionId}/executions`, payload: { accountKey: "broker", side: "buy", executedAt: "2026-07-15T09:30", price: 26, quantity: 50, fees: 10, note: "加仓" } });
+    expect(bought.statusCode).toBe(201);
+    let bootstrap = (await app.inject({ method: "GET", url: "/api/bootstrap" })).json();
+    expect(bootstrap.portfolio).toMatchObject({ source: "execution" });
+    expect(bootstrap.portfolio.accounts[0].cash_value).toBe(8690);
+    expect(bootstrap.portfolio.positions[0]).toMatchObject({ quantity: 150, price: 26, market_value: 3900 });
+    expect(bootstrap.portfolio.positions[0].cost_price).toBeCloseTo((100 * 20 + 50 * 26 + 10) / 150);
+
+    const corrected = await app.inject({ method: "POST", url: `/api/decisions/${decisionId}/corrections`, payload: { recordType: "execution", recordId: bought.json().id, reason: "成交价录入错误", correctedData: { price: 30 } } });
+    expect(corrected.statusCode).toBe(201);
+    bootstrap = (await app.inject({ method: "GET", url: "/api/bootstrap" })).json();
+    expect(bootstrap.portfolio).toMatchObject({ source: "execution_correction" });
+    expect(bootstrap.portfolio.accounts[0].cash_value).toBe(8490);
+    expect(bootstrap.portfolio.positions[0].cost_price).toBeCloseTo((100 * 20 + 50 * 30 + 10) / 150);
+
+    const sold = await app.inject({ method: "POST", url: `/api/decisions/${decisionId}/executions`, payload: { accountKey: "broker", side: "sell", executedAt: "2026-07-16T09:30", price: 35, quantity: 30, fees: 5, note: "减仓" } });
+    expect(sold.statusCode).toBe(201);
+    bootstrap = (await app.inject({ method: "GET", url: "/api/bootstrap" })).json();
+    expect(bootstrap.portfolio.positions[0]).toMatchObject({ quantity: 120, price: 35, market_value: 4200 });
+    expect(bootstrap.portfolio.accounts[0].cash_value).toBe(9535);
+    expect(bootstrap.portfolio.positions[0].cost_price).toBeCloseTo((100 * 20 + 50 * 30 + 10) / 150);
+
+    const closed = await app.inject({ method: "POST", url: `/api/decisions/${decisionId}/executions`, payload: { accountKey: "broker", side: "sell", executedAt: "2026-07-17T09:30", price: 36, quantity: 120, fees: 5, note: "清仓" } });
+    expect(closed.statusCode).toBe(201);
+    bootstrap = (await app.inject({ method: "GET", url: "/api/bootstrap" })).json();
+    expect(bootstrap.portfolio.positions).toHaveLength(0);
+    expect(bootstrap.portfolio.accounts[0].cash_value).toBe(13850);
+    const oversold = await app.inject({ method: "POST", url: `/api/decisions/${decisionId}/executions`, payload: { accountKey: "broker", side: "sell", executedAt: "2026-07-18T09:30", price: 36, quantity: 1, fees: 0, note: "错误超卖" } });
+    expect(oversold.statusCode).toBe(409);
+  });
+
+  it("rejects executions that cannot safely update account cash",async()=>{
+    const insufficient=await testApp();
+    await insufficient.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"usd",name:"美元账户",cashValue:10,cashCurrency:"USD",positions:[]}]}});
+    const created=await insufficient.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,company:"Example Corp",symbol:"EXAMPLE"}});await insufficient.inject({method:"POST",url:`/api/decisions/${created.json().id}/finalize`});
+    const buy=await insufficient.inject({method:"POST",url:`/api/decisions/${created.json().id}/executions`,payload:{accountKey:"usd",side:"buy",executedAt:"2026-07-17T09:30",price:20,quantity:1,fees:1,note:""}});
+    expect(buy.statusCode).toBe(409);expect(buy.json().error).toContain("现金不足");
+
+    const mismatch=await testApp();
+    await mismatch.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"cny",name:"人民币账户",cashValue:1000,cashCurrency:"CNY",positions:[]}]}});
+    const other=await mismatch.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,company:"Example Corp",symbol:"EXAMPLE"}});await mismatch.inject({method:"POST",url:`/api/decisions/${other.json().id}/finalize`});
+    const trade=await mismatch.inject({method:"POST",url:`/api/decisions/${other.json().id}/executions`,payload:{accountKey:"cny",side:"buy",executedAt:"2026-07-17T09:30",price:20,quantity:1,fees:0,note:""}});
+    expect(trade.statusCode).toBe(409);expect(trade.json().error).toContain("成交币种 USD 与账户现金币种 CNY 不一致");
+  });
+
+  it("allows revisions before the first execution and locks the decision afterward", async () => {
+    const app = await testApp();
+    await createPortfolio(app);
+    const created = await app.inject({ method: "POST", url: "/api/decisions", payload: completeDecision });
+    expect(created.statusCode).toBe(201);
+    const { id } = created.json<{ id: string }>();
+
+    const finalized = await app.inject({ method: "POST", url: `/api/decisions/${id}/finalize` });
+    expect(finalized.statusCode).toBe(200);
+    expect(finalized.json().contentHash).toMatch(/^[a-f0-9]{64}$/);
+
+    const pendingExecution = await app.inject({ method: "GET", url: "/api/bootstrap" });
+    expect(pendingExecution.json().actionQueue).toContainEqual(expect.objectContaining({ decisionId: id, type: "execution" }));
+
+    const revisedInput={...completeDecision,answers:{...completeDecision.answers,thesis:"下单前重新审视后的投资逻辑。"}};
+    const edit = await app.inject({ method: "PUT", url: `/api/decisions/${id}`, payload: revisedInput });
+    expect(edit.statusCode).toBe(200);
+    expect(edit.json().status).toBe("draft");
+    expect((await app.inject({method:"GET",url:`/api/decisions/${id}`})).json()).toMatchObject({status:"draft",answers:{thesis:"下单前重新审视后的投资逻辑。"},content_hash:null,finalized_at:null});
+    expect((await app.inject({method:"POST",url:`/api/decisions/${id}/finalize`})).statusCode).toBe(200);
+
+    const execution = await app.inject({
+      method: "POST",
+      url: `/api/decisions/${id}/executions`,
+      payload: { side: "buy", executedAt: "2026-07-14T09:30", price: 100, quantity: 1, fees: 0, note: "按计划执行" },
+    });
+    expect(execution.statusCode).toBe(201);
+
+    const lockedEdit=await app.inject({method:"PUT",url:`/api/decisions/${id}`,payload:completeDecision});
+    expect(lockedEdit.statusCode).toBe(409);
+    expect(lockedEdit.json().error).toContain("永久锁定");
+
+    const partialExecution = await app.inject({ method: "GET", url: "/api/bootstrap" });
+    expect(partialExecution.json().actionQueue).toContainEqual(expect.objectContaining({ decisionId: id, type: "execution", progress: 1 }));
+
+    await app.inject({ method: "POST", url: `/api/decisions/${id}/executions`, payload: { side: "buy", executedAt: "2026-07-15T09:30", price: 101, quantity: 99, fees: 0, note: "完成剩余计划" } });
+    const executionClosed = await app.inject({ method: "GET", url: "/api/bootstrap" });
+    expect(executionClosed.json().actionQueue).not.toContainEqual(expect.objectContaining({ decisionId: id, type: "execution" }));
+
+    const review = await app.inject({
+      method: "POST",
+      url: `/api/decisions/${id}/reviews`,
+      payload: { reviewType: "periodic", reviewedAt: "2026-10-14", thesisStatus: "unchanged", outcome: "经营符合预期", lessons: "继续观察", nextAction: "observe", nextReviewAt: "2027-01-14", judgmentScore: 4, executionScore: 4, resultScore: 3, luckScore: 2 },
+    });
+    expect(review.statusCode).toBe(201);
+
+    const detail = await app.inject({ method: "GET", url: `/api/decisions/${id}` });
+    expect(detail.json().executions).toHaveLength(2);
+    expect(detail.json().reviews).toHaveLength(1);
+    expect(detail.json().executionProgress).toMatchObject({ executedQuantity: 100, completionPercent: 100 });
+
+    const exported = await app.inject({ method: "GET", url: `/api/decisions/${id}/export` });
+    expect(exported.statusCode).toBe(200);
+    expect(exported.headers["content-type"]).toContain("text/markdown");
+    expect(exported.body).toContain("# 示例公司投资决策快照");
+  });
+
+  it("links decisions into an investment case and closes it after a full exit",async()=>{
+    const app=await testApp();await createPortfolio(app);
+    const buy=await app.inject({method:"POST",url:"/api/decisions",payload:completeDecision});const buyId=buy.json().id;
+    expect((await app.inject({method:"POST",url:`/api/decisions/${buyId}/finalize`})).statusCode).toBe(200);
+    expect((await app.inject({method:"POST",url:`/api/decisions/${buyId}/executions`,payload:{side:"buy",executedAt:"2026-07-14T09:30",price:100,quantity:100,fees:0,note:"首次建仓"}})).statusCode).toBe(201);
+    const buyDetail=(await app.inject({method:"GET",url:`/api/decisions/${buyId}`})).json();expect(buyDetail).toMatchObject({relation_type:"initial",investmentCase:{status:"active"}});
+
+    const sellInput={...completeDecision,caseId:buyDetail.case_id,relationType:"invalidated",action:"sell",targetWeight:0,answers:{...completeDecision.answers,whatChanged:"核心客户持续流失，原投资逻辑被证伪。"}};
+    const sell=await app.inject({method:"POST",url:"/api/decisions",payload:sellInput});const sellId=sell.json().id;
+    const sellDraft=(await app.inject({method:"GET",url:`/api/decisions/${sellId}`})).json();expect(sellDraft).toMatchObject({case_id:buyDetail.case_id,prior_decision_id:buyId,relation_type:"invalidated"});expect(sellDraft.caseDecisions).toHaveLength(2);
+    expect((await app.inject({method:"POST",url:`/api/decisions/${sellId}/finalize`})).statusCode).toBe(200);
+    expect((await app.inject({method:"POST",url:`/api/decisions/${sellId}/executions`,payload:{side:"sell",executedAt:"2027-01-14T09:30",price:90,quantity:100,fees:0,note:"完全退出"}})).statusCode).toBe(201);
+    let bootstrap=(await app.inject({method:"GET",url:"/api/bootstrap"})).json();expect(bootstrap.investmentCases.find((item:{id:string})=>item.id===buyDetail.case_id).status).toBe("closed");
+    const caseDetail=await app.inject({method:"GET",url:`/api/investment-cases/${buyDetail.case_id}`});expect(caseDetail.statusCode).toBe(200);expect(caseDetail.json()).toMatchObject({investmentCase:{id:buyDetail.case_id,status:"closed",latestDecisionId:sellId},decisions:[{id:buyId,relation_type:"initial",execution_count:1},{id:sellId,relation_type:"invalidated",execution_count:1}]});
+
+    const nextBuy=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,decisionDate:"2027-06-01"}});const nextDetail=(await app.inject({method:"GET",url:`/api/decisions/${nextBuy.json().id}`})).json();expect(nextDetail.case_id).not.toBe(buyDetail.case_id);expect(nextDetail.relation_type).toBe("initial");
+    bootstrap=(await app.inject({method:"GET",url:"/api/bootstrap"})).json();expect(bootstrap.investmentCases).toHaveLength(2);
+  });
+
+  it("requires a snapshot before finalization", async () => {
+    const app = await testApp();
+    const created = await app.inject({ method: "POST", url: "/api/decisions", payload: completeDecision });
+    const result = await app.inject({ method: "POST", url: `/api/decisions/${created.json().id}/finalize` });
+    expect(result.statusCode).toBe(422);
+    expect(result.json().missing).toContain("组合快照");
+  });
+
+  it("rejects append-only records on drafts", async () => {
+    const app = await testApp();
+    await createPortfolio(app);
+    const created = await app.inject({ method: "POST", url: "/api/decisions", payload: completeDecision });
+    const execution = await app.inject({ method: "POST", url: `/api/decisions/${created.json().id}/executions`, payload: { side: "buy", executedAt: "2026-07-14T09:30", price: 100, quantity: 1, fees: 0, note: "" } });
+    expect(execution.statusCode).toBe(409);
+  });
+
+  it("turns a completed sell into an exit review and closes it after review", async () => {
+    const app = await testApp();
+    await app.inject({ method: "POST", url: "/api/portfolio/snapshots", payload: { cashValue: 10000, currency: "USD", source: "manual", positions: [{ symbol: "EXAMPLE", name: "示例公司", quantity: 10, costPrice: 80, price: 100, marketValue: 1000, currency: "USD", sector: "" }] } });
+    const sell = { ...completeDecision, action: "sell", planQuantity: 10, targetWeight: 0 };
+    const created = await app.inject({ method: "POST", url: "/api/decisions", payload: sell }); const id = created.json().id;
+    expect((await app.inject({ method: "POST", url: `/api/decisions/${id}/finalize` })).statusCode).toBe(200);
+    await app.inject({ method: "POST", url: `/api/decisions/${id}/executions`, payload: { side: "sell", executedAt: "2026-07-15T09:30", price: 100, quantity: 10, fees: 0, note: "清仓" } });
+    expect((await app.inject({ method: "GET", url: "/api/bootstrap" })).json().actionQueue).toContainEqual(expect.objectContaining({ decisionId: id, type: "exit_review" }));
+    await app.inject({ method: "POST", url: `/api/decisions/${id}/reviews`, payload: { reviewType: "exit", reviewedAt: "2026-07-15", thesisStatus: "broken", outcome: "投资结束", lessons: "记录教训", nextAction: "exit", judgmentScore: 3, executionScore: 4, resultScore: 2, luckScore: 2 } });
+    expect((await app.inject({ method: "GET", url: "/api/bootstrap" })).json().actionQueue).not.toContainEqual(expect.objectContaining({ decisionId: id }));
+  });
+
+  it("keeps corrections and voids in the audit trail and full export", async () => {
+    const app = await testApp(); await createPortfolio(app);
+    const created = await app.inject({ method: "POST", url: "/api/decisions", payload: completeDecision }); const id = created.json().id;
+    await app.inject({ method: "POST", url: `/api/decisions/${id}/finalize` });
+    const execution = await app.inject({ method: "POST", url: `/api/decisions/${id}/executions`, payload: { side: "buy", executedAt: "2026-07-15T09:30", price: 110, quantity: 100, fees: 0, note: "原录入" } });
+    const correction = await app.inject({ method: "POST", url: `/api/decisions/${id}/corrections`, payload: { recordType: "execution", recordId: execution.json().id, reason: "价格录入错误", correctedData: { price: 100 } } });
+    expect(correction.statusCode).toBe(201);
+    const detail = (await app.inject({ method: "GET", url: `/api/decisions/${id}` })).json();
+    expect(detail.executions[0]).toMatchObject({ price: 100, corrected: true });
+    expect(detail.executionProgress.averagePrice).toBe(100);
+    expect((await app.inject({ method: "POST", url: `/api/decisions/${id}/void`, payload: { reason: "误建决策" } })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: `/api/decisions/${id}` })).json()).toMatchObject({ status: "voided", void_reason: "误建决策" });
+    const exported = await app.inject({ method: "GET", url: "/api/export" });
+    expect(exported.statusCode).toBe(200);
+    expect(exported.json().corrections).toHaveLength(1);
+  });
+
+  it("triggers a close-price rule once, sends email, and keeps the delivery audit",async()=>{
+    const deliveries:Array<{to:string;subject:string;text:string}>=[];const app=await notificationTestApp(deliveries);
+    expect((await app.inject({method:"PUT",url:"/api/notification-settings",payload:{email:"owner@example.com",emailEnabled:true}})).statusCode).toBe(200);
+    const created=await app.inject({method:"POST",url:"/api/notifications",payload:{company:"示例公司",symbol:"EXAMPLE",ruleType:"close_below",threshold:118,actionText:"卖出3股",schedule:"daily_close",startsOn:"2026-07-15",emailEnabled:true}});
+    expect(created.statusCode).toBe(201);
+    const checked=await app.inject({method:"POST",url:"/api/notifications/check"});
+    expect(checked.json().results).toContainEqual(expect.objectContaining({id:created.json().id,status:"triggered",price:117}));
+    expect(deliveries).toHaveLength(1);expect(deliveries[0]).toMatchObject({to:"owner@example.com"});expect(deliveries[0].text).toContain("卖出3股");
+    await app.inject({method:"POST",url:"/api/notifications/check"});expect(deliveries).toHaveLength(1);
+    const list=(await app.inject({method:"GET",url:"/api/notifications"})).json();
+    expect(list.items[0]).toMatchObject({status:"triggered",triggeredPrice:117,deliveries:[expect.objectContaining({status:"sent",recipient:"owner@example.com"})]});
+  });
+
+  it("creates an active email rule when a finalized decision opts in and allows manual cancellation",async()=>{
+    const app=await notificationTestApp();await createPortfolio(app);
+    const created=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,stopLossPlan:{enabled:true,threshold:88,actionText:"卖出计划仓位",startsOn:"2026-07-15",expiresOn:null,emailNotification:true}}});
+    expect(created.statusCode).toBe(201);expect((await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/finalize`})).statusCode).toBe(200);
+    let list=(await app.inject({method:"GET",url:"/api/notifications"})).json();expect(list.items).toHaveLength(1);expect(list.items[0]).toMatchObject({decisionId:created.json().id,status:"active",threshold:88});
+    const revised={...completeDecision,stopLossPlan:{enabled:true,threshold:80,actionText:"卖出计划仓位",startsOn:"2026-07-15",expiresOn:null,emailNotification:true}};
+    expect((await app.inject({method:"PUT",url:`/api/decisions/${created.json().id}`,payload:revised})).statusCode).toBe(200);
+    list=(await app.inject({method:"GET",url:"/api/notifications"})).json();expect(list.items[0].status).toBe("cancelled");
+    expect((await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/finalize`})).statusCode).toBe(200);
+    list=(await app.inject({method:"GET",url:"/api/notifications"})).json();const active=list.items.find((item:{status:string})=>item.status==="active");expect(active).toMatchObject({threshold:80});
+    expect((await app.inject({method:"POST",url:`/api/notifications/${active.id}/cancel`})).statusCode).toBe(200);
+    list=(await app.inject({method:"GET",url:"/api/notifications"})).json();expect(list.items.find((item:{id:string})=>item.id===active.id).status).toBe("cancelled");
+  });
+
+  it("sends a scheduled reminder exactly once at its UTC instant and preserves its display time zone",async()=>{
+    const deliveries:Array<{to:string;subject:string;text:string}>=[];
+    const app=await buildApp({databasePath:":memory:",notificationDependencies:{now:()=>new Date("2026-07-17T00:00:00.000Z"),deliverEmail:async message=>{deliveries.push(message);}}});apps.push(app);
+    await app.inject({method:"PUT",url:"/api/notification-settings",payload:{email:"owner@example.com",emailEnabled:true}});
+    const created=await app.inject({method:"POST",url:"/api/notifications",payload:{ruleType:"scheduled_once",scheduledAt:"2026-07-17T08:00:01+08:00",timeZone:"Asia/Shanghai",title:"示例计划",actionText:"执行示例计划的第一步操作",emailEnabled:true}});
+    expect(created.statusCode).toBe(201);
+    let list=(await app.inject({method:"GET",url:"/api/notifications"})).json();
+    expect(list.items[0]).toMatchObject({ruleType:"scheduled_once",scheduledAt:"2026-07-17T00:00:01.000Z",timeZone:"Asia/Shanghai",status:"active"});
+    expect((await app.inject({method:"POST",url:"/api/notifications/check"})).json().results).toEqual([]);
+    const dueApp=await buildApp({databasePath:":memory:",notificationDependencies:{now:()=>new Date("2026-07-17T00:00:01.000Z"),deliverEmail:async()=>{}}});apps.push(dueApp);
+    await dueApp.inject({method:"PUT",url:"/api/notification-settings",payload:{email:"owner@example.com",emailEnabled:true}});
+    const due=await dueApp.inject({method:"POST",url:"/api/notifications",payload:{ruleType:"scheduled_once",scheduledAt:"2026-07-17T08:00:02+08:00",timeZone:"Asia/Shanghai",title:"到点提醒",actionText:"执行第一步",emailEnabled:true}});
+    expect(due.statusCode).toBe(201);
+    const sharedNow={now:()=>new Date("2026-07-17T00:00:02.000Z")};
+    // The first app verifies normalization; a separate concurrency case follows below.
+    const concurrentDeliveries:Array<unknown>=[];
+    const concurrentApp=await buildApp({databasePath:":memory:",notificationDependencies:{...sharedNow,deliverEmail:async message=>{concurrentDeliveries.push(message);}}});apps.push(concurrentApp);
+    await concurrentApp.inject({method:"PUT",url:"/api/notification-settings",payload:{email:"owner@example.com",emailEnabled:true}});
+    const concurrent=await concurrentApp.inject({method:"POST",url:"/api/notifications",payload:{ruleType:"scheduled_once",scheduledAt:"2026-07-17T00:00:03.000Z",timeZone:"UTC",title:"一次",actionText:"只发一次",emailEnabled:true}});
+    expect(concurrent.statusCode).toBe(201);
+    // Advance by rebuilding the injected clock value without changing the stored rule.
+    let clock=new Date("2026-07-17T00:00:03.000Z");
+    const exactlyOnce:Array<unknown>=[];
+    const atomicApp=await buildApp({databasePath:":memory:",notificationDependencies:{now:()=>clock,deliverEmail:async message=>{exactlyOnce.push(message);}}});apps.push(atomicApp);
+    await atomicApp.inject({method:"PUT",url:"/api/notification-settings",payload:{email:"owner@example.com",emailEnabled:true}});
+    await atomicApp.inject({method:"POST",url:"/api/notifications",payload:{ruleType:"scheduled_once",scheduledAt:"2026-07-17T00:00:04.000Z",timeZone:"UTC",title:"一次",actionText:"只发一次",emailEnabled:true}});
+    clock=new Date("2026-07-17T00:00:04.000Z");
+    await Promise.all([atomicApp.inject({method:"POST",url:"/api/notifications/check"}),atomicApp.inject({method:"POST",url:"/api/notifications/check"})]);
+    await atomicApp.inject({method:"POST",url:"/api/notifications/check"});
+    expect(exactlyOnce).toHaveLength(1);
+    list=(await atomicApp.inject({method:"GET",url:"/api/notifications"})).json();
+    expect(list.items[0]).toMatchObject({status:"triggered",deliveries:[expect.objectContaining({status:"sent"})]});
+  });
+
+  it("does not send a cancelled scheduled reminder and rejects a past time",async()=>{
+    let now=new Date("2026-07-17T00:00:00.000Z");const deliveries:Array<unknown>=[];
+    const app=await buildApp({databasePath:":memory:",notificationDependencies:{now:()=>now,deliverEmail:async message=>{deliveries.push(message);}}});apps.push(app);
+    await app.inject({method:"PUT",url:"/api/notification-settings",payload:{email:"owner@example.com",emailEnabled:true}});
+    expect((await app.inject({method:"POST",url:"/api/notifications",payload:{ruleType:"scheduled_once",scheduledAt:"2026-07-16T23:59:59Z",timeZone:"UTC",title:"过去",actionText:"不创建"}})).statusCode).toBe(409);
+    const created=await app.inject({method:"POST",url:"/api/notifications",payload:{ruleType:"scheduled_once",scheduledAt:"2026-07-17T01:00:00Z",timeZone:"UTC",title:"取消",actionText:"不发送"}});
+    expect((await app.inject({method:"POST",url:`/api/notifications/${created.json().id}/cancel`})).statusCode).toBe(200);
+    now=new Date("2026-07-17T02:00:00Z");await app.inject({method:"POST",url:"/api/notifications/check"});expect(deliveries).toHaveLength(0);
+  });
+
+  it("catches up after a service restart and records a failed delivery without retrying",async()=>{
+    const directory=mkdtempSync(join(tmpdir(),"investrace-reminder-"));const databasePath=join(directory,"journal.sqlite");
+    try{
+      const before=await buildApp({databasePath,notificationDependencies:{now:()=>new Date("2026-07-17T00:00:00Z")}});
+      await before.inject({method:"PUT",url:"/api/notification-settings",payload:{email:"owner@example.com",emailEnabled:true}});
+      await before.inject({method:"POST",url:"/api/notifications",payload:{ruleType:"scheduled_once",scheduledAt:"2026-07-17T00:01:00Z",timeZone:"UTC",title:"重启补发",actionText:"恢复后提醒"}});
+      await before.close();
+      let attempts=0;const after=await buildApp({databasePath,notificationDependencies:{now:()=>new Date("2026-07-17T00:03:00Z"),deliverEmail:async()=>{attempts+=1;throw new Error("SMTP 暂不可用");}}});apps.push(after);
+      await after.inject({method:"POST",url:"/api/notifications/check"});await after.inject({method:"POST",url:"/api/notifications/check"});
+      expect(attempts).toBe(1);
+      expect((await after.inject({method:"GET",url:"/api/notifications"})).json().items[0]).toMatchObject({status:"triggered",deliveries:[expect.objectContaining({status:"failed",error:"SMTP 暂不可用"})]});
+    }finally{rmSync(directory,{recursive:true,force:true});}
+  });
+
+  it("requires Agent notification authorization and explicit confirmation, then replays idempotently",async()=>{
+    const app=await testApp();
+    const started=await app.inject({method:"POST",url:"/api/agent/v1/pairing/start",payload:{clientId:"reminder-agent",label:"提醒 Agent"}});
+    await app.inject({method:"POST",url:`/api/agent-access/pairings/${started.json().userCode}/approve`});
+    const exchanged=await app.inject({method:"POST",url:"/api/agent/v1/pairing/token",payload:{deviceCode:started.json().deviceCode}});
+    const headers={authorization:`Bearer ${exchanged.json().accessToken}`,"x-agent-client-id":"reminder-agent"};
+    const notification={ruleType:"scheduled_once",scheduledAt:"2099-07-17T00:00:00Z",timeZone:"Asia/Shanghai",title:"Agent 提醒",actionText:"执行第一步",emailEnabled:true};
+    const denied=await app.inject({method:"POST",url:"/api/agent/v1/notifications",headers,payload:{idempotencyKey:"agent-reminder-denied",confirmation:{notification:false},notification}});
+    expect(denied.statusCode).toBe(400);expect(denied.json().issues).toEqual(expect.arrayContaining([expect.objectContaining({path:["confirmation","notification"]})]));
+    const payload={idempotencyKey:"agent-reminder-create",confirmation:{notification:true},notification};
+    const created=await app.inject({method:"POST",url:"/api/agent/v1/notifications",headers,payload});expect(created.statusCode).toBe(201);expect(created.json()).toMatchObject({ruleType:"scheduled_once",replayed:false});
+    const replayed=await app.inject({method:"POST",url:"/api/agent/v1/notifications",headers,payload});expect(replayed.statusCode).toBe(200);expect(replayed.json()).toMatchObject({id:created.json().id,replayed:true});
+    expect((await app.inject({method:"GET",url:"/api/notifications"})).json().items).toHaveLength(1);
+  });
+});

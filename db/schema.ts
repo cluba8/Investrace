@@ -1,4 +1,4 @@
-import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const portfolioSnapshots = sqliteTable("portfolio_snapshots", {
   id: text("id").primaryKey(),
@@ -8,31 +8,72 @@ export const portfolioSnapshots = sqliteTable("portfolio_snapshots", {
   currency: text("currency").notNull(),
   source: text("source").notNull(),
   createdAt: text("created_at").notNull(),
-});
+}, (table) => [
+  index("snapshots_user_created_idx").on(table.userId, table.createdAt),
+]);
+
+export const snapshotAccounts = sqliteTable("snapshot_accounts", {
+  id: text("id").primaryKey(),
+  snapshotId: text("snapshot_id").notNull().references(() => portfolioSnapshots.id),
+  accountKey: text("account_key").notNull(),
+  name: text("name").notNull(),
+  cashValue: real("cash_value").notNull(),
+  cashCurrency: text("cash_currency").notNull(),
+}, (table) => [
+  index("snapshot_accounts_snapshot_idx").on(table.snapshotId, table.name),
+]);
 
 export const snapshotPositions = sqliteTable("snapshot_positions", {
   id: text("id").primaryKey(),
-  snapshotId: text("snapshot_id").notNull(),
+  snapshotId: text("snapshot_id").notNull().references(() => portfolioSnapshots.id),
+  accountId: text("account_id").references(() => snapshotAccounts.id),
   symbol: text("symbol").notNull(),
   name: text("name").notNull(),
   quantity: real("quantity").notNull(),
+  costPrice: real("cost_price"),
   price: real("price").notNull(),
   marketValue: real("market_value").notNull(),
   weight: real("weight").notNull(),
   currency: text("currency").notNull(),
   sector: text("sector"),
-});
+}, (table) => [
+  index("positions_snapshot_idx").on(table.snapshotId, table.weight),
+]);
+
+export const investmentCases = sqliteTable("investment_cases", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  symbol: text("symbol").notNull(),
+  company: text("company").notNull(),
+  status: text("status").notNull().default("active"),
+  openedAt: text("opened_at").notNull(),
+  closedAt: text("closed_at"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("investment_cases_user_status_idx").on(table.userId, table.status),
+  index("investment_cases_user_symbol_idx").on(table.userId, table.symbol),
+]);
 
 export const decisions = sqliteTable("decisions", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull(),
-  snapshotId: text("snapshot_id"),
+  snapshotId: text("snapshot_id").references(() => portfolioSnapshots.id),
+  caseId: text("case_id").references(() => investmentCases.id),
+  priorDecisionId: text("prior_decision_id"),
+  relationType: text("relation_type").notNull().default("initial"),
   status: text("status").notNull(),
   company: text("company").notNull(),
   symbol: text("symbol").notNull(),
   action: text("action").notNull(),
   decisionDate: text("decision_date").notNull(),
   targetWeight: real("target_weight"),
+  planPriceMin: real("plan_price_min"),
+  planPriceMax: real("plan_price_max"),
+  planQuantity: real("plan_quantity"),
+  executionDeadline: text("execution_deadline"),
+  cancelConditions: text("cancel_conditions").notNull().default(""),
+  stopLossPlanJson: text("stop_loss_plan_json"),
   questionnaireVersion: integer("questionnaire_version").notNull(),
   answersJson: text("answers_json").notNull(),
   contentHash: text("content_hash"),
@@ -40,11 +81,127 @@ export const decisions = sqliteTable("decisions", {
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
   finalizedAt: text("finalized_at"),
+  voidedAt: text("voided_at"),
+  voidReason: text("void_reason"),
+}, (table) => [
+  index("decisions_user_updated_idx").on(table.userId, table.updatedAt),
+  index("decisions_case_created_idx").on(table.caseId, table.createdAt),
+]);
+
+export const notificationSettings = sqliteTable("notification_settings", {
+  userId: text("user_id").primaryKey(),
+  email: text("email").notNull().default(""),
+  emailEnabled: integer("email_enabled", { mode: "boolean" }).notNull().default(false),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
 });
+
+export const fxRateCache = sqliteTable("fx_rate_cache", {
+  id: text("id").primaryKey(),
+  usdPerUsd: real("usd_per_usd").notNull(),
+  cnyPerUsd: real("cny_per_usd").notNull(),
+  hkdPerUsd: real("hkd_per_usd").notNull(),
+  quoteAsOf: text("quote_as_of").notNull(),
+  source: text("source").notNull(),
+  fetchedAt: text("fetched_at").notNull(),
+});
+
+export const notificationRules = sqliteTable("notification_rules", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  decisionId: text("decision_id").references(() => decisions.id),
+  company: text("company"),
+  symbol: text("symbol"),
+  ruleType: text("rule_type").notNull(),
+  threshold: real("threshold"),
+  actionText: text("action_text").notNull(),
+  schedule: text("schedule"),
+  startsOn: text("starts_on"),
+  expiresOn: text("expires_on"),
+  scheduledAt: text("scheduled_at"),
+  timeZone: text("time_zone"),
+  title: text("title"),
+  emailEnabled: integer("email_enabled", { mode: "boolean" }).notNull().default(true),
+  status: text("status").notNull(),
+  lastCheckedSession: text("last_checked_session"),
+  triggeredAt: text("triggered_at"),
+  triggeredPrice: real("triggered_price"),
+  cancelledAt: text("cancelled_at"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("notification_rules_user_status_idx").on(table.userId, table.status),
+  index("notification_rules_decision_idx").on(table.decisionId),
+]);
+
+export const notificationDeliveries = sqliteTable("notification_deliveries", {
+  id: text("id").primaryKey(),
+  ruleId: text("rule_id").notNull().references(() => notificationRules.id),
+  channel: text("channel").notNull(),
+  recipient: text("recipient").notNull(),
+  subject: text("subject").notNull(),
+  status: text("status").notNull(),
+  error: text("error"),
+  attemptedAt: text("attempted_at").notNull(),
+  sentAt: text("sent_at"),
+}, (table) => [
+  index("notification_deliveries_rule_idx").on(table.ruleId, table.attemptedAt),
+]);
+
+export const agentApiRequests = sqliteTable("agent_api_requests", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  clientId: text("client_id").notNull(),
+  operation: text("operation").notNull(),
+  idempotencyKey: text("idempotency_key").notNull(),
+  requestHash: text("request_hash").notNull(),
+  decisionId: text("decision_id").references(() => decisions.id),
+  responseJson: text("response_json").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("agent_requests_user_idempotency_idx").on(table.userId, table.idempotencyKey),
+  index("agent_requests_user_created_idx").on(table.userId, table.createdAt),
+]);
+
+export const agentAccessTokens = sqliteTable("agent_access_tokens", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  clientId: text("client_id").notNull(),
+  label: text("label").notNull(),
+  tokenHash: text("token_hash").notNull(),
+  scopesJson: text("scopes_json").notNull(),
+  createdAt: text("created_at").notNull(),
+  lastUsedAt: text("last_used_at"),
+  revokedAt: text("revoked_at"),
+}, (table) => [
+  uniqueIndex("agent_tokens_hash_idx").on(table.tokenHash),
+  index("agent_tokens_user_created_idx").on(table.userId, table.createdAt),
+]);
+
+export const agentPairingSessions = sqliteTable("agent_pairing_sessions", {
+  id: text("id").primaryKey(),
+  deviceCodeHash: text("device_code_hash").notNull(),
+  userCode: text("user_code").notNull(),
+  clientId: text("client_id").notNull(),
+  label: text("label").notNull(),
+  requestedScopesJson: text("requested_scopes_json").notNull(),
+  status: text("status").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  approvedAt: text("approved_at"),
+  consumedAt: text("consumed_at"),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("agent_pairing_device_code_idx").on(table.deviceCodeHash),
+  uniqueIndex("agent_pairing_user_code_idx").on(table.userCode),
+  index("agent_pairing_status_expires_idx").on(table.status, table.expiresAt),
+]);
 
 export const executions = sqliteTable("executions", {
   id: text("id").primaryKey(),
-  decisionId: text("decision_id").notNull(),
+  decisionId: text("decision_id").notNull().references(() => decisions.id),
+  accountKey: text("account_key"),
+  portfolioBeforeSnapshotId: text("portfolio_before_snapshot_id").references(() => portfolioSnapshots.id),
+  portfolioSnapshotId: text("portfolio_snapshot_id").references(() => portfolioSnapshots.id),
   side: text("side").notNull(),
   executedAt: text("executed_at").notNull(),
   price: real("price").notNull(),
@@ -52,16 +209,37 @@ export const executions = sqliteTable("executions", {
   fees: real("fees").notNull(),
   note: text("note").notNull(),
   createdAt: text("created_at").notNull(),
-});
+}, (table) => [
+  index("executions_decision_idx").on(table.decisionId, table.executedAt),
+]);
 
 export const reviews = sqliteTable("reviews", {
   id: text("id").primaryKey(),
-  decisionId: text("decision_id").notNull(),
+  decisionId: text("decision_id").notNull().references(() => decisions.id),
   reviewType: text("review_type").notNull(),
   reviewedAt: text("reviewed_at").notNull(),
   thesisStatus: text("thesis_status").notNull(),
   outcome: text("outcome").notNull(),
   lessons: text("lessons").notNull(),
+  nextAction: text("next_action").notNull().default("observe"),
+  judgmentScore: integer("judgment_score"),
+  executionScore: integer("execution_score"),
+  resultScore: integer("result_score"),
+  luckScore: integer("luck_score"),
   nextReviewAt: text("next_review_at"),
   createdAt: text("created_at").notNull(),
-});
+}, (table) => [
+  index("reviews_decision_idx").on(table.decisionId, table.reviewedAt),
+]);
+
+export const corrections = sqliteTable("corrections", {
+  id: text("id").primaryKey(),
+  decisionId: text("decision_id").notNull().references(() => decisions.id),
+  recordType: text("record_type").notNull(),
+  recordId: text("record_id").notNull(),
+  reason: text("reason").notNull(),
+  correctedDataJson: text("corrected_data_json").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("corrections_decision_idx").on(table.decisionId, table.createdAt),
+]);

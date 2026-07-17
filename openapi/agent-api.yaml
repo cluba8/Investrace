@@ -1,0 +1,467 @@
+openapi: 3.1.0
+info:
+  title: Investrace Agent API
+  version: 1.0.0
+  description: API-first interface for reading investment context and recording decisions, executions, and reminders through trusted agents.
+servers:
+  - url: http://127.0.0.1:8798
+    description: Local single-user service
+security:
+  - bearerAuth: []
+paths:
+  /api/notifications:
+    get:
+      operationId: listNotifications
+      summary: List price and one-time scheduled notifications with delivery results
+      security: []
+      responses:
+        "200": { description: Notification rules and delivery audit }
+    post:
+      operationId: createLocalNotification
+      summary: Create a local close-price or future one-time notification
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/CloseBelowNotification"
+                - $ref: "#/components/schemas/ScheduledOnceNotification"
+              discriminator: { propertyName: ruleType }
+      responses:
+        "201": { description: Notification created }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/notifications/{id}/cancel:
+    post:
+      operationId: cancelLocalNotification
+      summary: Cancel an active notification
+      security: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Notification cancelled }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/pairing/start:
+    post:
+      operationId: startAgentPairing
+      summary: Start a short-lived local device pairing
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clientId, label]
+              properties:
+                clientId: { type: string, minLength: 1, maxLength: 100 }
+                label: { type: string, minLength: 1, maxLength: 100 }
+      responses:
+        "201":
+          description: Pairing started
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deviceCode, userCode, verificationUri, expiresAt, pollIntervalSeconds]
+                properties:
+                  deviceCode: { type: string }
+                  userCode: { type: string }
+                  verificationUri: { type: string, format: uri }
+                  expiresAt: { type: string, format: date-time }
+                  pollIntervalSeconds: { type: integer }
+  /api/agent/v1/pairing/token:
+    post:
+      operationId: exchangeAgentPairing
+      summary: Poll for the approved Agent credential
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceCode]
+              properties:
+                deviceCode: { type: string }
+      responses:
+        "200":
+          description: Pairing approved and credential issued
+        "202":
+          description: Authorization is still pending
+  /api/agent/v1/context:
+    get:
+      operationId: getInvestmentJournalContext
+      summary: Read the current portfolio and decision context
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+      responses:
+        "200":
+          description: Current context
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [apiVersion, ownerMode, portfolio, investmentCases, recentDecisions, notificationCapability]
+                properties:
+                  apiVersion: { const: v1 }
+                  ownerMode: { const: local-single-user }
+                  portfolio: { type: [object, "null"], additionalProperties: true }
+                  investmentCases: { type: array, items: { type: object, additionalProperties: true } }
+                  recentDecisions: { type: array, items: { type: object, additionalProperties: true } }
+                  notificationCapability: { $ref: "#/components/schemas/NotificationCapability" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/RemoteDisabled" }
+  /api/agent/v1/decisions/validate:
+    post:
+      operationId: validateInvestmentDecision
+      summary: Validate and preview a decision without writing data
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { $ref: "#/components/schemas/DecisionInput" }
+      responses:
+        "200":
+          description: Normalized decision preview
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DecisionPreview" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/decisions:
+    post:
+      operationId: createInvestmentDecision
+      summary: Idempotently create a draft or finalized decision
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DecisionCommit" }
+      responses:
+        "201":
+          description: Decision created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DecisionCommitResult" }
+        "200":
+          description: Idempotent replay of a prior successful request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DecisionCommitResult" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422":
+          description: Decision is not ready to finalize
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /api/agent/v1/notifications:
+    post:
+      operationId: createScheduledNotification
+      summary: Idempotently create one future scheduled email reminder after explicit user confirmation
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScheduledNotificationCommit" }
+      responses:
+        "201": { description: Reminder created }
+        "200": { description: Idempotent replay }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/RemoteDisabled" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/decisions/cleanup-drafts:
+    post:
+      operationId: cleanupDraftDecisions
+      summary: Idempotently delete explicitly confirmed drafts and repair surviving predecessor pointers
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DraftCleanupCommit" }
+      responses:
+        "200": { description: Drafts deleted and predecessor pointers repaired }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: One or more drafts not found }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/decisions/{decisionId}/executions:
+    post:
+      operationId: recordDecisionExecution
+      summary: Idempotently record one confirmed trade and create the resulting portfolio snapshot
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+        - name: decisionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecutionCommit" }
+      responses:
+        "201":
+          description: Execution recorded
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExecutionCommitResult" } } }
+        "200":
+          description: Idempotent replay
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExecutionCommitResult" } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/RemoteDisabled" }
+        "404": { description: Decision not found }
+        "409": { $ref: "#/components/responses/Conflict" }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Credential issued after one local browser pairing for journal:full_access and stored by the client in the operating-system credential store. The grant covers current and future Investrace Agent operations, while sensitive writes still require explicit per-action confirmation. Environment tokens remain an automation override.
+  parameters:
+    AgentClientId:
+      name: X-Agent-Client-Id
+      in: header
+      required: false
+      description: Non-secret client label retained in the audit record.
+      schema: { type: string, maxLength: 100 }
+  schemas:
+    DecisionInput:
+      type: object
+      required: [company, symbol, action, decisionDate, answers]
+      properties:
+        caseId: { type: [string, "null"] }
+        relationType: { type: string, enum: [initial, continuation, stronger, weaker, invalidated, valuation, exit], default: initial }
+        company: { type: string, minLength: 1 }
+        symbol: { type: string }
+        action: { type: string, enum: [buy, add, reduce, sell, hold] }
+        decisionDate: { type: string, format: date }
+        targetWeight: { type: [number, "null"], minimum: 0, maximum: 100 }
+        nextReviewAt: { type: [string, "null"], format: date }
+        planPriceMin: { type: [number, "null"], exclusiveMinimum: 0 }
+        planPriceMax: { type: [number, "null"], exclusiveMinimum: 0 }
+        planQuantity: { type: [number, "null"], exclusiveMinimum: 0 }
+        executionDeadline: { type: [string, "null"], format: date }
+        cancelConditions: { type: string, default: "" }
+        stopLossPlan: { oneOf: [{ $ref: "#/components/schemas/StopLossPlan" }, { type: "null" }] }
+        answers: { $ref: "#/components/schemas/DecisionAnswers" }
+    DecisionAnswers:
+      type: object
+      properties:
+        thesis: { type: string, default: "" }
+        whyNow: { type: string, default: "" }
+        opportunityCost: { type: string, default: "" }
+        marketContext: { type: string, default: "" }
+        baseCase: { type: string, default: "" }
+        downside: { type: string, default: "" }
+        invalidation: { type: string, default: "" }
+        discipline: { type: string, default: "" }
+        emotion: { type: string, default: 平静 }
+        fundingSource: { type: string, default: "" }
+        whatChanged: { type: string, default: "" }
+        technicalAnalysis: { $ref: "#/components/schemas/TechnicalAnalysis" }
+    TechnicalAnalysis:
+      type: object
+      required: [enabled]
+      description: 可选技术分析模块；enabled 为 true 时，除 indicators 外的分析字段须在正式固化前填写。
+      properties:
+        enabled: { type: boolean, default: false }
+        timeframe: { type: string, example: 日线 }
+        marketStructure: { type: string, example: 上升趋势中的回踩整理 }
+        keyLevels: { type: string, example: 支撑 92；阻力 105 }
+        triggerConditions: { type: string, example: 放量站上 105 后执行 }
+        invalidationConditions: { type: string, example: 日线收盘跌破 92 }
+        exitPlan: { type: string, example: 跌破结构位减仓，达到目标位分批止盈 }
+        indicators: { type: string, example: RSI(14)、20日均线 }
+    StopLossPlan:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean, default: false }
+        threshold: { type: [number, "null"], exclusiveMinimum: 0 }
+        actionText: { type: string, default: "" }
+        startsOn: { type: string, format: date }
+        expiresOn: { type: [string, "null"], format: date }
+        emailNotification: { type: boolean, default: false }
+    DecisionCommit:
+      type: object
+      required: [mode, idempotencyKey, confirmation, decision]
+      properties:
+        mode: { type: string, enum: [draft, finalized] }
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [finalize, notification]
+          properties:
+            finalize: { type: boolean }
+            notification: { type: boolean }
+        decision: { $ref: "#/components/schemas/DecisionInput" }
+    DecisionPreview:
+      type: object
+      required: [normalizedDecision, readiness, snapshot, relationship, notification, warnings]
+      properties:
+        normalizedDecision: { $ref: "#/components/schemas/DecisionInput" }
+        readiness:
+          type: object
+          required: [ready, missing, prompts]
+          properties:
+            ready: { type: boolean }
+            missing: { type: array, items: { type: string } }
+            prompts: { type: array, items: { type: string } }
+        snapshot: { type: [object, "null"], additionalProperties: true }
+        relationship: { type: object, additionalProperties: true }
+        notification: { type: object, additionalProperties: true }
+        warnings: { type: array, items: { type: string } }
+    DecisionCommitResult:
+      type: object
+      required: [id, status, decisionUrl, notification, auditRequestId, replayed]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [draft, finalized] }
+        decisionUrl: { type: string }
+        snapshotId: { type: [string, "null"] }
+        contentHash: { type: [string, "null"] }
+        notification:
+          type: object
+          required: [created, ruleId, emailEnabled]
+          properties:
+            created: { type: boolean }
+            ruleId: { type: [string, "null"] }
+            emailEnabled: { type: boolean }
+        auditRequestId: { type: string, format: uuid }
+        replayed: { type: boolean }
+    NotificationCapability:
+      type: object
+      required: [settingsEnabled, recipientConfigured, deliveryConfigured]
+      properties:
+        settingsEnabled: { type: boolean }
+        recipientConfigured: { type: boolean }
+        deliveryConfigured: { type: boolean }
+    ScheduledOnceNotification:
+      type: object
+      required: [ruleType, scheduledAt, timeZone, title, actionText]
+      properties:
+        ruleType: { const: scheduled_once }
+        scheduledAt: { type: string, format: date-time, description: Absolute instant; normalized and stored in UTC }
+        timeZone: { type: string, description: IANA time zone used for display }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        actionText: { type: string, minLength: 1 }
+        decisionId: { type: [string, "null"] }
+        emailEnabled: { type: boolean, default: true }
+    CloseBelowNotification:
+      type: object
+      required: [ruleType, company, symbol, threshold, actionText, schedule, startsOn]
+      properties:
+        ruleType: { const: close_below }
+        company: { type: string, minLength: 1 }
+        symbol: { type: string, minLength: 1 }
+        threshold: { type: number, exclusiveMinimum: 0 }
+        actionText: { type: string, minLength: 1 }
+        schedule: { const: daily_close }
+        startsOn: { type: string, format: date }
+        expiresOn: { type: [string, "null"], format: date }
+        decisionId: { type: [string, "null"] }
+        emailEnabled: { type: boolean, default: true }
+    ScheduledNotificationCommit:
+      type: object
+      required: [idempotencyKey, confirmation, notification]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [notification]
+          properties:
+            notification: { const: true }
+        notification: { $ref: "#/components/schemas/ScheduledOnceNotification" }
+    ExecutionInput:
+      type: object
+      required: [side, executedAt, price, quantity]
+      properties:
+        accountKey: { type: string, minLength: 1, description: Required when the portfolio has multiple broker accounts }
+        side: { type: string, enum: [buy, sell] }
+        executedAt: { type: string, description: Exact execution time supplied by the user }
+        price: { type: number, exclusiveMinimum: 0 }
+        quantity: { type: number, exclusiveMinimum: 0 }
+        fees: { type: number, minimum: 0, default: 0 }
+        note: { type: string, default: "" }
+    DraftCleanupCommit:
+      type: object
+      required: [idempotencyKey, confirmation, draftIds]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [cleanup]
+          properties:
+            cleanup: { const: true }
+        draftIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { type: string, format: uuid }
+    ExecutionCommit:
+      type: object
+      required: [idempotencyKey, confirmation, execution]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [execution]
+          properties:
+            execution: { const: true }
+        execution: { $ref: "#/components/schemas/ExecutionInput", description: Buy cash impact is price × quantity + fees; sell cash impact is price × quantity − fees. Security and account cash currencies must match. }
+    ExecutionCommitResult:
+      type: object
+      required: [id, decisionId, execution, portfolioBeforeSnapshotId, portfolioSnapshotId, portfolio, executionProgress, auditRequestId, replayed]
+      properties:
+        id: { type: string, format: uuid }
+        decisionId: { type: string, format: uuid }
+        execution: { type: object, additionalProperties: true }
+        portfolioBeforeSnapshotId: { type: string, format: uuid }
+        portfolioSnapshotId: { type: string, format: uuid }
+        portfolio: { type: object, additionalProperties: true }
+        executionProgress: { type: object, additionalProperties: true }
+        auditRequestId: { type: string, format: uuid }
+        replayed: { type: boolean }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        code: { type: string }
+        issues: { type: array, items: { type: object, additionalProperties: true } }
+        missing: { type: array, items: { type: string } }
+  responses:
+    InvalidRequest:
+      description: Invalid request
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unauthorized:
+      description: Invalid or missing Agent API token
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    RemoteDisabled:
+      description: Remote Agent API access is disabled
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotConfigured:
+      description: Agent API token is not configured on the server
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Conflict:
+      description: Idempotency or investment-case conflict
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }

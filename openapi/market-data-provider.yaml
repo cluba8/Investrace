@@ -1,0 +1,207 @@
+openapi: 3.1.0
+info:
+  title: Investrace Market Data Provider Protocol
+  version: 1.0.0
+  description: |
+    投轨与外部数据提供方之间的 HTTP 协议。`/v1/capabilities` 是必需端点；
+    其余端点仅在 Provider 声明对应 capability 时必需。时间使用 ISO 8601 UTC，
+    证券代码由 Provider 负责映射到上游供应商。未知字段应被双方忽略，以便兼容扩展。
+servers:
+  - url: http://127.0.0.1:8790
+security:
+  - {}
+  - bearerAuth: []
+paths:
+  /v1/capabilities:
+    get:
+      operationId: getCapabilities
+      summary: 声明 Provider 身份和支持的数据能力
+      responses:
+        "200":
+          description: Provider 能力
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CapabilitiesResponse"
+  /v1/instruments/search:
+    get:
+      operationId: searchInstruments
+      summary: "搜索证券（capability: search）"
+      parameters:
+        - in: query
+          name: q
+          required: true
+          schema: { type: string, minLength: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 12 }
+      responses:
+        "200":
+          description: 搜索结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Instrument" }
+  /v1/fundamentals:
+    get:
+      operationId: listFundamentals
+      summary: "返回可搜索的证券目录（capability: fundamentals）"
+      description: 可选的批量目录，用于补充 search；不是公司基本面分析的完整契约。
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 10000, default: 5000 }
+      responses:
+        "200":
+          description: 证券目录
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Instrument" }
+  /v1/quotes/{symbol}:
+    get:
+      operationId: getQuote
+      summary: "获取单个证券的最新报价（capability: quotes）"
+      parameters:
+        - $ref: "#/components/parameters/Symbol"
+      responses:
+        "200":
+          description: 最新报价
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Quote" }
+        "404": { description: Provider 无法识别该证券 }
+  /v1/quotes/{symbol}/history:
+    get:
+      operationId: getQuoteHistory
+      summary: "获取历史价格（capability: history）"
+      parameters:
+        - $ref: "#/components/parameters/Symbol"
+        - { in: query, name: range, schema: { type: string, default: 5d } }
+        - { in: query, name: interval, schema: { type: string, default: 1d } }
+        - { in: query, name: adjustment, schema: { type: string, enum: [raw, split, all], default: raw } }
+        - { in: query, name: refresh, schema: { type: boolean, default: false } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 10000, default: 10 } }
+      responses:
+        "200":
+          description: 按时间升序排列的价格序列
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bars]
+                properties:
+                  bars:
+                    type: array
+                    items: { $ref: "#/components/schemas/PriceBar" }
+  /v1/fx:
+    get:
+      operationId: getFxRates
+      summary: "获取汇率（capability: fx）"
+      parameters:
+        - in: query
+          name: base
+          required: true
+          schema: { type: string, enum: [USD] }
+        - in: query
+          name: symbols
+          required: true
+          schema: { type: string, example: "CNY,HKD" }
+      responses:
+        "200":
+          description: 每单位 USD 对应的目标货币数量
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FxResponse" }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    Symbol:
+      in: path
+      name: symbol
+      required: true
+      description: 投轨规范化后的代码，例如 `MU`、`0700.HK`、`600519.SH`。
+      schema: { type: string }
+  schemas:
+    CapabilityMap:
+      type: object
+      additionalProperties: false
+      required: [search, quotes, history, fx, fundamentals]
+      properties:
+        search: { type: boolean }
+        quotes: { type: boolean }
+        history: { type: boolean }
+        fx: { type: boolean }
+        fundamentals: { type: boolean }
+    CapabilitiesResponse:
+      type: object
+      required: [protocolVersion, provider, capabilities]
+      properties:
+        protocolVersion: { type: string, const: "1.0" }
+        provider:
+          type: object
+          required: [id, name, version]
+          properties:
+            id: { type: string, pattern: "^[a-z0-9][a-z0-9._-]*$" }
+            name: { type: string }
+            version: { type: string }
+        capabilities: { $ref: "#/components/schemas/CapabilityMap" }
+    Instrument:
+      type: object
+      required: [symbol, name, currency]
+      properties:
+        symbol: { type: string }
+        name: { type: string }
+        exchange: { type: string }
+        market: { type: string }
+        currency: { type: string, example: USD }
+        price: { type: number }
+        changePct: { type: [number, "null"] }
+        asOf: { type: string, format: date-time }
+        source: { type: string }
+    Quote:
+      allOf:
+        - $ref: "#/components/schemas/Instrument"
+        - type: object
+          required: [price, asOf, source]
+          properties:
+            cached: { type: boolean, default: false }
+            ingestedAt: { type: string, format: date-time }
+    PriceBar:
+      type: object
+      required: [barAt, close]
+      properties:
+        barAt: { type: string, format: date-time }
+        open: { type: number }
+        high: { type: number }
+        low: { type: number }
+        close: { type: number }
+        volume: { type: number }
+    FxResponse:
+      type: object
+      required: [base, rates, asOf, source]
+      properties:
+        base: { type: string, const: USD }
+        rates:
+          type: object
+          required: [USD, CNY, HKD]
+          properties:
+            USD: { type: number, const: 1 }
+            CNY: { type: number, exclusiveMinimum: 0 }
+            HKD: { type: number, exclusiveMinimum: 0 }
+        asOf: { type: string, format: date-time }
+        source: { type: string }
+        cached: { type: boolean, default: false }

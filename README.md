@@ -1,34 +1,323 @@
-# 投资决策簿
+<p align="center">
+  <img src="./app/icon.svg" width="88" height="88" alt="投轨图标">
+</p>
 
-一个独立于 AI Berkshire 的私人投资决策与复盘工具。它在交易发生前保存原始判断和组合快照，在交易发生后只允许追加成交与复盘记录。
+<h1 align="center">Investrace · 投轨</h1>
 
-## 本地开发
+<p align="center"><strong>记录判断，连接执行，诚实复盘。</strong></p>
 
-需要 Node.js 22+。
+<p align="center">
+  <a href="LICENSE"><img alt="Apache-2.0 License" src="https://img.shields.io/badge/license-Apache--2.0-5c6f52?style=flat-square"></a>
+  <img alt="Node.js 22+" src="https://img.shields.io/badge/Node.js-22%2B-43853d?style=flat-square&logo=nodedotjs&logoColor=white">
+  <img alt="Local first" src="https://img.shields.io/badge/data-local--first-a8c44a?style=flat-square">
+</p>
+
+<p align="center">
+  <a href="#-核心能力">核心能力</a> ·
+  <a href="#-三分钟启动">快速开始</a> ·
+  <a href="#-第一次使用">使用流程</a> ·
+  <a href="#-可插拔数据-provider">数据 Provider</a> ·
+  <a href="#-codex-与其他-agent">Agent Skill</a> ·
+  <a href="CONTRIBUTING.md">参与贡献</a>
+</p>
+
+投轨是一款本地优先的个人投资决策与复盘工具。它把一次投资从“为什么做”一直记录到“实际做了什么”和“后来判断是否成立”，将同一投资案例中的多次决策串成一条链，并在决策固化后只允许追加成交与复盘，不改写当时的原始判断。
+
+<p align="center">
+  <img src="./public/investrace-showcase.png" width="820" alt="投轨的决策记录、投资案例决策链与具体决策详情，使用 Mag 7 虚构演示数据">
+</p>
+
+<p align="center"><sub>从投资案例到具体判断：把多次决策串成一条可复盘的链 · Mag 7 虚构演示数据</sub></p>
+
+## ✨ 核心能力
+
+| | 能力 | 解决的问题 |
+| --- | --- | --- |
+| 🧩 | **投资案例与决策链** | 把同一标的、同一上下文中的买入、加仓、减仓、持有和退出组织在一起 |
+| 🔒 | **不可变决策快照** | 固化决策时保存完整持仓语境和内容指纹，防止事后改写判断 |
+| 📊 | **实时风险暴露与持仓快照** | 接入实时盘面数据计算组合风险暴露，并为每次正式决策保存当时的完整持仓快照 |
+| 🔄 | **成交与组合联动** | 补录成交后更新持仓、成本和券商现金，并生成新的组合快照 |
+| 🔔 | **行动与提醒** | 支持收盘价规则和一次性定时邮件提醒，但绝不自动执行交易 |
+| 🤖 | **Agent API 与 Skill** | 在与agent讨论决策后让 Agent 直接记录决策、成交和提醒 |
+
+> [!IMPORTANT]
+> 当前版本通过源码运行，尚未提供桌面安装包。它面向本地单用户场景，没有网站登录系统；默认仅监听本机，请勿将 Web 或普通 API 端口直接暴露到公网。
+
+## 🚀 三分钟启动
+
+### 环境要求
+
+- Node.js 22 或更高版本
+- npm
+- 当前主要在 macOS 开发，并通过 Ubuntu CI 验证；券商截图 OCR 仅支持 macOS
+
+进入源码目录后执行：
 
 ```bash
-npm install
+npm ci
+cp .env.example .env.local
 npm run dev
 ```
 
-- Web：`http://127.0.0.1:4174`
-- API：`http://127.0.0.1:8798`
-- 本地 D1：`.wrangler/state`
+Windows PowerShell 中使用 `Copy-Item .env.example .env.local` 代替 `cp`。Windows 目前尚未进入正式测试矩阵，欢迎反馈兼容性问题。
 
-## 验证
+然后打开：
+
+- Web：<http://127.0.0.1:4174>
+- API：<http://127.0.0.1:8798>
+
+首次启动会自动创建 SQLite 数据库：
+
+```text
+data/investrace.sqlite
+```
+
+如果目录中已有旧版 `data/investment-journal.sqlite`，系统会继续使用旧文件，不会创建一个空的新数据库。
+
+## 🧭 第一次使用
+
+```mermaid
+flowchart LR
+    A[录入当前持仓] --> B[写下投资决策]
+    B --> C[固化判断与快照]
+    C --> D[交易后补录成交]
+    D --> E[回到案例持续复盘]
+```
+
+### 1. 建立当前持仓
+
+进入“持仓”，添加券商账户，填写现金、证券代码、数量、成本价和最新价，然后保存快照。多个券商持有同一标的时，总览会自动合并计算。
+
+### 2. 写下第一项决策
+
+进入“决策”并新建记录，选择买入、加仓、减仓、卖出或持有。系统会根据动作只询问适用的问题；如果判断包含技术分析，可以启用对应模块。
+
+### 3. 固化决策
+
+确认内容完整后固化决策。投轨会保存当时的完整组合快照和 SHA-256 内容指纹。固化后的原始判断不能修改，但可以继续追加成交、证据和复盘。
+
+### 4. 交易后补录成交
+
+从具体决策中记录实际券商、买卖方向、成交时间、价格、数量和费用。系统会更新对应账户的持仓、加权成本和现金，并保留前后两个组合快照。
+
+### 5. 回到案例中复盘
+
+同一上下文中的后续决策会进入同一个投资案例。案例页按时间展示完整决策链，可以回看判断如何加强、减弱、失效或最终退出。
+
+## 🔐 数据与隐私
+
+- 业务数据默认只保存在本机 SQLite 文件中。
+- 券商截图 OCR 在本机执行，识别完成后删除临时图片。
+- Agent 访问凭证优先保存在 macOS 钥匙串；服务端只保存 Token 哈希。
+- SMTP 密码只从运行环境读取，不写入数据库。
+- “导出全部数据”会生成包含私人投资信息的文件，请妥善保管。
+
+建议通过页面的导出功能定期备份。直接复制 SQLite 数据库前应先停止服务，避免遗漏尚未合并的 WAL 数据。
+
+详细部署边界和漏洞报告方式见 [SECURITY.md](SECURITY.md)。
+
+## 🧰 可选能力
+
+### 📈 可插拔数据 Provider
+
+> [!TIP]
+> **强烈建议同时安装开源项目 [MarketCow](https://github.com/soapjk/MarketCow)。** 它为投轨提供证券搜索、实时行情、汇率和正式收盘历史数据，从而启用实时风险暴露计算、自动估值及价格提醒。
+
+安装并启动 MarketCow：
 
 ```bash
-npm run typecheck
+uv tool install git+https://github.com/soapjk/MarketCow.git
+marketcow start
+```
+
+MarketCow 默认仅监听 `127.0.0.1:8790`，详细安装、升级、数据同步和 API 说明见 [MarketCow README](https://github.com/soapjk/MarketCow#readme)。
+
+投轨默认不依赖任何外部行情服务。保持以下配置即可独立使用手工持仓、决策、成交、复盘和定时提醒：
+
+```dotenv
+MARKET_DATA_PROVIDER=disabled
+```
+
+需要自动数据时，可以连接配套服务或任意兼容 [Market Data Provider Protocol](openapi/market-data-provider.yaml) 的 HTTP Provider。
+
+#### 安装后的接入步骤
+
+1. 启动 [MarketCow](https://github.com/soapjk/MarketCow) 或其他兼容的数据 Provider，并从启动日志确认它实际监听的 IP 和端口。下面以 MarketCow 默认地址 `127.0.0.1:8790` 为例。
+2. 先直接检查数据服务是否可访问：
+
+   ```bash
+   curl http://127.0.0.1:8790/v1/health
+   ```
+
+   如果这一步失败，应先检查 MarketCow 进程、监听地址和防火墙，而不是重启投轨。其他 Provider 可以按照自身文档检查健康状态或直接访问协议规定的 `GET /v1/capabilities`。
+3. 在投轨的 `.env.local` 中填写数据服务的完整基础地址：
+
+   ```dotenv
+   MARKET_DATA_PROVIDER=http
+   MARKET_DATA_URL=http://127.0.0.1:8790
+   # Provider 要求 Bearer Token 时填写；否则留空
+   MARKET_DATA_TOKEN=
+   MARKET_DATA_TIMEOUT_MS=8000
+   ```
+
+4. 重启投轨，使 `.env.local` 生效。
+5. 通过投轨 API 检查最终接入状态：
+
+   ```bash
+   curl http://127.0.0.1:8798/api/market/capabilities
+   ```
+
+   确认返回值中的 `configured` 和 `available` 为 `true`，并检查所需能力是否已经启用。组合页右下角也会显示数据 Provider 的状态。
+
+`MARKET_DATA_URL` 必须是投轨 API 进程能够访问的地址，而不一定是浏览器能够访问的地址：
+
+| 部署方式 | `MARKET_DATA_URL` 示例 | 注意事项 |
+| --- | --- | --- |
+| 两个服务运行在同一台电脑 | `http://127.0.0.1:8790` | 推荐的本地自用方式 |
+| 数据服务运行在局域网另一台设备 | `http://192.168.1.50:8790` | 数据服务需监听局域网地址，并只在可信网络开放端口 |
+| Docker Compose | `http://market-data:8790` | 使用 Compose 服务名，不要在投轨容器内写 `127.0.0.1` |
+| 容器访问宿主机 | `http://host.docker.internal:8790` | macOS/Windows 可用；Linux 需要配置宿主机网关 |
+
+不要把投轨 Web 端口 `4174` 或投轨 API 端口 `8798` 填成数据服务地址。为兼容已有安装，如果只设置了 `MARKET_DATA_URL` 而没有设置 `MARKET_DATA_PROVIDER`，投轨仍会自动使用 HTTP Provider。
+
+Provider 通过能力声明按需接入，不必一次实现全部接口：
+
+| capability | 用途 | 对应端点 |
+| --- | --- | --- |
+| `search` | 证券搜索 | `GET /v1/instruments/search` |
+| `quotes` | 最新价与涨跌幅 | `GET /v1/quotes/{symbol}` |
+| `history` | 正式收盘价提醒 | `GET /v1/quotes/{symbol}/history` |
+| `fx` | CNY、HKD、USD 组合换算 | `GET /v1/fx` |
+| `fundamentals` | 可选的批量证券目录 | `GET /v1/fundamentals` |
+
+`GET /v1/capabilities` 是唯一始终必需的端点；只要声明某项能力为 `true`，才需要实现对应端点。组合页每 30 秒检查最新可用价格。自动行情关闭、临时离线或无法可靠匹配市场时，投轨会保留已保存的手工现价，不会使用其他市场的同号证券价格。跨币种汇总需要 `fx`，同币种持仓则不依赖汇率服务。
+
+#### 把其他供应商接入投轨
+
+推荐在供应商 API 与投轨之间运行一个小型适配服务，而不是把供应商特有字段、SDK 和密钥写入投轨。适配器负责证券代码映射、字段归一化、限流、缓存和供应商认证，对投轨只暴露上述稳定协议。
+
+也可以让 Agent 完成适配。把供应商官方 API 文档和认证方式交给 Agent，并使用类似指令：
+
+```text
+读取 openapi/market-data-provider.yaml，为 <供应商名称> 编写一个本地 HTTP 适配器。
+只声明供应商确实支持的 capabilities；把时间转换为 ISO 8601 UTC，
+把证券代码、币种和错误响应归一化，并补充协议一致性测试。
+不要把供应商密钥写入源码或提交到 Git。
+```
+
+验收时至少检查：能力声明与实现一致、未知证券不会串市场、上游超时会快速失败、时间与汇率方向正确、日志不包含 Token。供应商的使用许可、再分发限制、调用费用和数据准确性由适配器使用者自行确认。
+
+### ✉️ 邮件提醒
+
+在 `.env.local` 中配置标准 SMTP：
+
+```dotenv
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_FROM=journal@example.com
+SMTP_USER=journal@example.com
+SMTP_PASS=replace-with-app-password
+```
+
+使用 465 端口的直连 TLS 服务时设置 `SMTP_SECURE=true`。未配置 SMTP 时仍可保存规则，但不会发送邮件。
+
+当前支持：
+
+- `close_below`：正式收盘价低于阈值后发送一次邮件。
+- `scheduled_once`：按指定时区展示、以 UTC 存储，到期后只发送一次；服务恢复后会补发错过的提醒。
+
+### 📷 券商截图 OCR
+
+在持仓页上传券商截图后，系统会识别证券代码、数量和成本价，并要求用户预览确认后才能写入。
+
+- 支持 PNG、JPEG、HEIC、HEIF 和 AVIF，单张不超过 15 MB。
+- 当前使用 macOS Vision，只在 macOS 后端可用。
+- 图片不会发送到外部 OCR 服务。
+
+### 🤖 Codex 与其他 Agent
+
+仓库包含 [`investrace` Skill](.agents/skills/investrace/SKILL.md)。Codex 在本仓库中工作时可以通过类似请求触发它：
+
+```text
+使用 Investrace 记录我们刚才讨论的投资决策。
+把这笔已经成交的交易补录到对应决策。
+明天下午三点提醒我复核这项计划。
+```
+
+第一次调用会打开本地“Agent 访问”页面。用户批准一次完整服务访问后，不需要手工复制 Token；但固化决策、补录每笔成交和创建每封邮件提醒仍分别需要明确确认。
+
+也可以直接运行确定性的客户端：
+
+```bash
+node .agents/skills/investrace/scripts/investrace-client.mjs context
+```
+
+完整契约见 [Agent API OpenAPI](openapi/agent-api.yaml)。新的客户端变量使用 `INVESTRACE_*` 前缀，旧的 `INVESTMENT_JOURNAL_*` 名称仍作为兼容别名。
+
+## 🏗️ 生产运行
+
+构建并启动：
+
+```bash
+npm run build
+npm start
+```
+
+生产模式默认同样只监听 `127.0.0.1`。如需只启动 API：
+
+```bash
+npm run start:api
+```
+
+局域网模式必须显式启用：
+
+```bash
+npm run dev:lan
+# 或在完成构建后
+npm run start:lan
+```
+
+局域网命令会把无登录的 Web 和普通 API 暴露给同一网络中的设备，只能在可信网络中使用。云端或多用户部署需要先补充身份认证、授权、TLS、限流和数据隔离。
+
+所有配置项及默认值见 [`.env.example`](.env.example)。
+
+## 🛠️ 开发与验证
+
+提交修改前运行：
+
+```bash
+npm run lint
 npm test
+npm run typecheck
 npm run build
 ```
 
-## 结构
+项目结构：
 
-- `src/`：React、TanStack Router/Query 前端
-- `server/`：Hono API 与 D1 数据访问
+- `app/`：Next.js App Router、页面入口和应用外壳
+- `src/`：主要客户端业务界面、图表和 API 客户端
+- `server/`：Fastify API、通知任务、邮件和 OCR
+- `server/market-data.ts`：可插拔数据 Provider 接口及内置 `disabled`、`http` 实现
 - `packages/contracts/`：前后端共享 Zod 契约
-- `packages/domain/`：仓位计算、决策完整度、Markdown 固化逻辑
+- `packages/domain/`：组合计算、决策完整度和 Markdown 固化逻辑
 - `db/schema.ts`：Drizzle 数据模型
+- `drizzle/`：SQLite 数据库迁移
+- `.agents/skills/investrace/`：Agent Skill、客户端和 API 参考
+- `openapi/market-data-provider.yaml`：外部数据 Provider 的公开 HTTP 契约
 
-生产环境按 `oai-authenticated-user-email` 隔离数据；本地开发使用 `local-owner`。组合采用不可变快照，正式决策生成 SHA-256 内容指纹，固化后只能追加成交和复盘。
+贡献约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 🧠 为什么建立决策流程
+
+结构化、事前化并可复核的流程，有证据表明能够降低部分投资认知偏差并提高决策一致性，尤其是在使用决策辅助和预先制定约束条件时；但它对长期真实收益的影响仍缺少稳定证据，并可能随市场环境变化。
+
+因此，投轨首先用于减少可避免的决策错误，而不把流程本身视为能够保证超额收益的策略。相关研究参见 [Bhandari、Deaves 与 Hassanein（2008）](https://doi.org/10.1016/j.dss.2008.07.010)、[Ploner（2017）](https://doi.org/10.1017/S1930297500005660)以及 [Huang 与 Guenther（2024）](https://doi.org/10.3389/frbhe.2024.1345875)。
+
+## ⚠️ 免责声明
+
+本项目仅用于个人记录、研究和软件开发，不构成投资、财务、税务或法律建议，也不保证数据、行情、提醒或计算结果准确、完整或及时。任何交易决定及其结果均由使用者自行负责。
+
+## 📄 许可证
+
+本项目采用 [Apache License 2.0](LICENSE)。第三方依赖仍分别适用其各自许可证，清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

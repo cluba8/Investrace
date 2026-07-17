@@ -1,24 +1,63 @@
-export type Position = { id?: string; symbol: string; name: string; quantity: number; price: number; market_value?: number; marketValue?: number; weight: number; currency: string; sector?: string };
-export type Portfolio = { id: string; total_value: number; cash_value: number; currency: string; source: string; created_at: string; positions: Position[] };
+export type Position = { id?: string; account_id?:string|null;account_name?:string;symbol: string; name: string; quantity: number; cost_price?:number|null;costPrice?:number|null;price: number; market_value?: number; marketValue?: number; weight: number; currency: string; sector?: string };
+export type QuotePriceMode="realtime"|"cached"|"snapshot"|"saved"|"unavailable";
+export type MarketQuote = { symbol:string;status:"available"|"unavailable"|"error";price?:number;changePct?:number|null;asOf?:string;ingestedAt?:string;name?:string;exchange?:string;source?:string;priceMode?:QuotePriceMode;error?:string };
+export type MarketSearchResult = { symbol:string;name:string;market:string;currency:string;price:number;changePct:number|null;source:string;asOf?:string;priceMode?:QuotePriceMode };
+export type MarketFx = { ratesPerUsd:{USD:number;CNY:number;HKD:number};asOf:string;source:string;fetchedAt:string;cached:boolean;stale:boolean };
+export type MarketCapabilities={provider:string;mode:"disabled"|"http";protocolVersion:"1.0";configured:boolean;available:boolean;capabilities:{search:boolean;quotes:boolean;history:boolean;fx:boolean;fundamentals:boolean};message:string};
+export type BrokerAccount = { id:string;account_key:string;name:string;cash_value:number;cash_currency:string;positions:Position[] };
+export type Portfolio = { id: string; total_value: number; cash_value: number; currency: string; source: string; created_at: string; totals_by_currency:Record<string,number>;accounts:BrokerAccount[];positions: Position[] };
 export type Decision = {
-  id: string; status: "draft" | "finalized"; company: string; symbol: string; action: string; decision_date: string;
+  id: string; status: "draft" | "finalized" | "voided"; company: string; symbol: string; action: "buy" | "add" | "reduce" | "sell" | "hold"; decision_date: string;
+  case_id:string|null;prior_decision_id:string|null;relation_type:DecisionRelation;
   target_weight: number | null; next_review_at: string | null; finalized_at?: string | null; updated_at: string;
-  answers: Record<string, string>; execution_count?: number; review_count?: number;
+  plan_price_min: number | null; plan_price_max: number | null; plan_quantity: number | null;
+  execution_deadline: string | null; cancel_conditions: string;
+  stop_loss_plan?:StopLossPlan|null;
+  created_at?:string;voided_at?: string | null; void_reason?: string | null;
+  answers: DecisionAnswers; execution_count?: number; review_count?: number;
 };
-export type Bootstrap = { portfolio: Portfolio | null; decisions: Decision[] };
-export type DecisionDetail = Decision & { portfolioSummary: string; executions: Array<Record<string, string | number>>; reviews: Array<Record<string, string>> };
+export type DecisionRelation="initial"|"continuation"|"stronger"|"weaker"|"invalidated"|"valuation"|"exit";
+export type InvestmentCase={id:string;symbol:string;company:string;status:"active"|"closed";openedAt:string;closedAt:string|null;latestDecisionId:string|null;createdAt:string;updatedAt:string};
+export type InvestmentCaseDetail={investmentCase:InvestmentCase;decisions:Decision[]};
+export type StopLossPlan={enabled:boolean;threshold:number|null;actionText:string;startsOn:string;expiresOn:string|null;emailNotification:boolean};
+export type TechnicalAnalysis={enabled:boolean;timeframe:string;marketStructure:string;keyLevels:string;triggerConditions:string;invalidationConditions:string;exitPlan:string;indicators:string};
+export type DecisionAnswers={thesis:string;whyNow:string;opportunityCost:string;marketContext:string;baseCase:string;downside:string;invalidation:string;discipline:string;emotion:string;fundingSource:string;whatChanged:string;technicalAnalysis?:TechnicalAnalysis};
+export type NotificationSettings={email:string;emailEnabled:boolean;runtime:{workerEnabled:boolean;email:{configured:boolean;from:string}}};
+export type NotificationDelivery={id:string;channel:string;recipient:string;subject:string;status:"sent"|"failed"|"skipped";error:string|null;attemptedAt:string;sentAt:string|null};
+export type NotificationRule={id:string;decisionId:string|null;company:string|null;symbol:string|null;ruleType:"close_below"|"scheduled_once";threshold:number|null;actionText:string;schedule:string|null;startsOn:string|null;expiresOn:string|null;scheduledAt:string|null;timeZone:string|null;title:string|null;emailEnabled:boolean;status:"active"|"triggered"|"cancelled"|"expired";lastCheckedSession:string|null;triggeredAt:string|null;triggeredPrice:number|null;cancelledAt:string|null;createdAt:string;deliveries:NotificationDelivery[]};
+export type ActionItem = { id:string;decisionId:string;company:string;type:"draft"|"execution"|"review"|"exit_review";dueAt:string|null;overdue:boolean;progress?:number };
+export type ImportedHolding={name:string;symbol:string;quantity:number|null;costPrice:number|null;price:number;currency:string;marketValue:number|null;confidence:number;rawText:string};
+export type PortfolioImageImport={positions:ImportedHolding[];warnings:string[];rawText:string;localOnly:boolean};
+export type Bootstrap = { portfolio: Portfolio | null; decisions: Decision[]; investmentCases:InvestmentCase[];actionQueue: ActionItem[] };
+export type DecisionDetail = Decision & { portfolioSummary: string; portfolioSnapshot:Portfolio|null;executions: Array<Record<string, string | number | boolean>>; reviews: Array<Record<string, string | number | boolean | null>>; corrections:Array<Record<string,unknown>>;investmentCase:InvestmentCase|null;caseDecisions:Decision[];executionProgress:{executedQuantity:number;plannedQuantity:number|null;remainingQuantity:number|null;completionPercent:number|null;averagePrice:number|null;priceDeviationPercent:number|null} };
+
+const API_BASE_URL = String(process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "");
+
+export function apiUrl(path: string) { return `${API_BASE_URL}${path}`; }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { ...init, headers: { "Content-Type": "application/json", ...init?.headers } });
+  const headers = new Headers(init?.headers);
+  if (init?.body != null && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const response = await fetch(apiUrl(path), { ...init, headers });
   if (!response.ok) {
-    const body = await response.json().catch(() => ({ error: "请求失败" })) as { error?: string; missing?: string[] };
-    throw new Error(body.missing?.length ? `${body.error}：${body.missing.join("、")}` : body.error || `请求失败 (${response.status})`);
+    const body = await response.json().catch(() => ({ error: "请求失败" })) as { error?: string; message?: string; missing?: string[] };
+    throw new Error(body.missing?.length ? `${body.error}：${body.missing.join("、")}` : body.message || body.error || `请求失败 (${response.status})`);
   }
   return response.json() as Promise<T>;
 }
 
 export const api = {
   bootstrap: () => request<Bootstrap>("/api/bootstrap"),
+  investmentCase:(id:string)=>request<InvestmentCaseDetail>(`/api/investment-cases/${id}`),
+  marketCapabilities:()=>request<MarketCapabilities>("/api/market/capabilities"),
+  marketQuotes: (symbols:string[]) => request<{quotes:MarketQuote[];fetchedAt:string}>(`/api/market/quotes?symbols=${encodeURIComponent(symbols.join(","))}`),
+  marketFx: () => request<MarketFx>("/api/market/fx"),
+  marketSearch: (query:string) => request<{items:MarketSearchResult[]}>(`/api/market/search?q=${encodeURIComponent(query)}`),
+  importPortfolioImage:async(file:File)=>{
+    const response=await fetch(apiUrl(`/api/portfolio/import-image?filename=${encodeURIComponent(file.name)}`),{method:"POST",headers:{"Content-Type":file.type||"image/png"},body:file});
+    if(!response.ok){const body=await response.json().catch(()=>({error:"截图识别失败"})) as {error?:string};throw new Error(body.error||"截图识别失败");}
+    return response.json() as Promise<PortfolioImageImport>;
+  },
   savePortfolio: (body: unknown) => request<Portfolio>("/api/portfolio/snapshots", { method: "POST", body: JSON.stringify(body) }),
   createDecision: (body: unknown) => request<{id:string;status:string}>("/api/decisions", { method: "POST", body: JSON.stringify(body) }),
   updateDecision: (id: string, body: unknown) => request<{id:string;status:string}>(`/api/decisions/${id}`, { method: "PUT", body: JSON.stringify(body) }),
@@ -26,4 +65,13 @@ export const api = {
   decision: (id: string) => request<DecisionDetail>(`/api/decisions/${id}`),
   addExecution: (id: string, body: unknown) => request<{id:string}>(`/api/decisions/${id}/executions`, { method: "POST", body: JSON.stringify(body) }),
   addReview: (id: string, body: unknown) => request<{id:string}>(`/api/decisions/${id}/reviews`, { method: "POST", body: JSON.stringify(body) }),
+  voidDecision: (id: string, reason: string) => request<{id:string;status:string}>(`/api/decisions/${id}/void`, { method: "POST", body: JSON.stringify({reason}) }),
+  addCorrection: (id: string, body: unknown) => request<{id:string}>(`/api/decisions/${id}/corrections`, { method: "POST", body: JSON.stringify(body) }),
+  notificationSettings:()=>request<NotificationSettings>("/api/notification-settings"),
+  saveNotificationSettings:(body:unknown)=>request<NotificationSettings>("/api/notification-settings",{method:"PUT",body:JSON.stringify(body)}),
+  testNotificationEmail:()=>request<{sent:boolean;recipient:string}>("/api/notification-settings/test",{method:"POST"}),
+  notifications:()=>request<{items:NotificationRule[];runtime:NotificationSettings["runtime"]}>("/api/notifications"),
+  createNotification:(body:unknown)=>request<{id:string;status:string}>("/api/notifications",{method:"POST",body:JSON.stringify(body)}),
+  cancelNotification:(id:string)=>request<{id:string;status:string}>(`/api/notifications/${id}/cancel`,{method:"POST"}),
+  checkNotifications:()=>request<{results:Array<{id:string;status:string;price?:number}>}>("/api/notifications/check",{method:"POST"}),
 };

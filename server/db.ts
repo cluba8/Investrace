@@ -1,61 +1,122 @@
-import type { Context } from "hono";
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import BetterSqlite3 from "better-sqlite3";
+import { and, desc, eq } from "drizzle-orm";
+import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import { migrate } from "drizzle-orm/better-sqlite3/migrator";
+import * as schema from "../db/schema";
 
-export type Bindings = { DB: D1Database; ASSETS?: Fetcher };
-export type AppContext = Context<{ Bindings: Bindings }>;
+export type AppDatabase = BetterSQLite3Database<typeof schema>;
 
-export async function ensureSchema(db: D1Database) {
-  await db.batch([
-    db.prepare(`CREATE TABLE IF NOT EXISTS portfolio_snapshots (
-      id TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, total_value REAL NOT NULL,
-      cash_value REAL NOT NULL, currency TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL
-    )`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS snapshot_positions (
-      id TEXT PRIMARY KEY NOT NULL, snapshot_id TEXT NOT NULL, symbol TEXT NOT NULL, name TEXT NOT NULL,
-      quantity REAL NOT NULL, price REAL NOT NULL, market_value REAL NOT NULL, weight REAL NOT NULL,
-      currency TEXT NOT NULL, sector TEXT
-    )`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS decisions (
-      id TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, snapshot_id TEXT, status TEXT NOT NULL,
-      company TEXT NOT NULL, symbol TEXT NOT NULL, action TEXT NOT NULL, decision_date TEXT NOT NULL,
-      target_weight REAL, questionnaire_version INTEGER NOT NULL, answers_json TEXT NOT NULL,
-      content_hash TEXT, next_review_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finalized_at TEXT
-    )`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS executions (
-      id TEXT PRIMARY KEY NOT NULL, decision_id TEXT NOT NULL, side TEXT NOT NULL, executed_at TEXT NOT NULL,
-      price REAL NOT NULL, quantity REAL NOT NULL, fees REAL NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL
-    )`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS reviews (
-      id TEXT PRIMARY KEY NOT NULL, decision_id TEXT NOT NULL, review_type TEXT NOT NULL, reviewed_at TEXT NOT NULL,
-      thesis_status TEXT NOT NULL, outcome TEXT NOT NULL, lessons TEXT NOT NULL, next_review_at TEXT, created_at TEXT NOT NULL
-    )`),
-    db.prepare("CREATE INDEX IF NOT EXISTS decisions_user_updated_idx ON decisions(user_id, updated_at DESC)"),
-    db.prepare("CREATE INDEX IF NOT EXISTS snapshots_user_created_idx ON portfolio_snapshots(user_id, created_at DESC)"),
-    db.prepare("CREATE INDEX IF NOT EXISTS executions_decision_idx ON executions(decision_id, executed_at)"),
-    db.prepare("CREATE INDEX IF NOT EXISTS reviews_decision_idx ON reviews(decision_id, reviewed_at)"),
-  ]);
+const defaultDatabasePath=existsSync("data/investment-journal.sqlite")&&!existsSync("data/investrace.sqlite")?"data/investment-journal.sqlite":"data/investrace.sqlite";
+
+export function openDatabase(filename = process.env.DATABASE_PATH || defaultDatabasePath) {
+  const resolved = filename === ":memory:" ? filename : resolve(filename);
+  if (resolved !== ":memory:") mkdirSync(dirname(resolved), { recursive: true });
+
+  const sqlite = new BetterSqlite3(resolved);
+  sqlite.pragma("journal_mode = WAL");
+  sqlite.pragma("foreign_keys = ON");
+
+  const db = drizzle(sqlite, { schema });
+  migrate(db, { migrationsFolder: resolve("drizzle") });
+  return { db, sqlite, filename: resolved };
 }
 
-export function userId(c: AppContext) {
-  return c.req.header("oai-authenticated-user-email") || "local-owner";
-}
+export const LOCAL_OWNER = "local-owner";
 
-export async function latestSnapshot(db: D1Database, owner: string) {
-  const snapshot = await db.prepare(
-    "SELECT * FROM portfolio_snapshots WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
-  ).bind(owner).first<Record<string, unknown>>();
+export async function latestSnapshot(db: AppDatabase, owner: string) {
+  const snapshot = await db.select().from(schema.portfolioSnapshots)
+    .where(eq(schema.portfolioSnapshots.userId, owner))
+    .orderBy(desc(schema.portfolioSnapshots.createdAt))
+    .limit(1)
+    .get();
   if (!snapshot) return null;
-  const positions = await db.prepare(
-    "SELECT * FROM snapshot_positions WHERE snapshot_id = ? ORDER BY weight DESC",
-  ).bind(snapshot.id).all<Record<string, unknown>>();
-  return { ...snapshot, id: String(snapshot.id), positions: positions.results };
+
+  return hydrateSnapshot(db, snapshot);
 }
 
-export async function snapshotSummary(db: D1Database, snapshotId: string | null) {
+export async function snapshotById(db: AppDatabase, snapshotId: string, owner: string) {
+  const snapshot = await db.select().from(schema.portfolioSnapshots)
+    .where(and(eq(schema.portfolioSnapshots.id, snapshotId), eq(schema.portfolioSnapshots.userId, owner)))
+    .limit(1)
+    .get();
+  if (!snapshot) return null;
+  return hydrateSnapshot(db, snapshot);
+}
+
+async function hydrateSnapshot(db: AppDatabase, snapshot: typeof schema.portfolioSnapshots.$inferSelect) {
+  const [positions, storedAccounts] = await Promise.all([
+    db.select().from(schema.snapshotPositions).where(eq(schema.snapshotPositions.snapshotId, snapshot.id)).orderBy(desc(schema.snapshotPositions.weight)).all(),
+    db.select().from(schema.snapshotAccounts).where(eq(schema.snapshotAccounts.snapshotId, snapshot.id)).orderBy(schema.snapshotAccounts.name).all(),
+  ]);
+  const accounts = storedAccounts.length ? storedAccounts : [{ id: `legacy-${snapshot.id}`, snapshotId: snapshot.id, accountKey: "legacy", name: "原有账户", cashValue: snapshot.cashValue, cashCurrency: snapshot.currency }];
+  const totalsByCurrency = accounts.reduce<Record<string, number>>((totals, account) => {
+    totals[account.cashCurrency] = (totals[account.cashCurrency] || 0) + account.cashValue;
+    return totals;
+  }, {});
+  positions.forEach((position) => {
+    totalsByCurrency[position.currency] = (totalsByCurrency[position.currency] || 0) + position.quantity * position.price;
+  });
+  const serializedPositions = positions.map((position) => {
+    const account = accounts.find((item) => item.id === position.accountId) || accounts[0];
+    return {
+      id: position.id, snapshot_id: position.snapshotId, account_id: position.accountId, account_name: account.name,
+      symbol: position.symbol, name: position.name, quantity: position.quantity, price: position.price,
+      cost_price: position.costPrice,
+      market_value: position.quantity * position.price, weight: position.weight, currency: position.currency, sector: position.sector,
+    };
+  });
+
+  return {
+    id: snapshot.id,
+    user_id: snapshot.userId,
+    total_value: snapshot.totalValue,
+    cash_value: snapshot.cashValue,
+    currency: snapshot.currency,
+    source: snapshot.source,
+    created_at: snapshot.createdAt,
+    totals_by_currency: totalsByCurrency,
+    accounts: accounts.map((account) => ({ id: account.id, account_key: account.accountKey, name: account.name, cash_value: account.cashValue, cash_currency: account.cashCurrency, positions: serializedPositions.filter((position) => position.account_id === account.id || (!position.account_id && account.id === accounts[0].id)) })),
+    positions: serializedPositions,
+  };
+}
+
+export async function snapshotSummary(db: AppDatabase, snapshotId: string | null) {
   if (!snapshotId) return "尚未建立组合快照。";
-  const snapshot = await db.prepare("SELECT * FROM portfolio_snapshots WHERE id = ?").bind(snapshotId).first<Record<string, unknown>>();
+
+  const snapshot = await db.select().from(schema.portfolioSnapshots)
+    .where(eq(schema.portfolioSnapshots.id, snapshotId))
+    .limit(1)
+    .get();
   if (!snapshot) return "组合快照不存在。";
-  const positions = await db.prepare("SELECT * FROM snapshot_positions WHERE snapshot_id = ? ORDER BY weight DESC").bind(snapshotId).all<Record<string, unknown>>();
-  const lines = positions.results.map((item) => `- ${item.name}（${item.symbol}）：${Number(item.weight).toFixed(1)}%`).join("\n");
-  const cashWeight = Number(snapshot.total_value) > 0 ? Number(snapshot.cash_value) / Number(snapshot.total_value) * 100 : 0;
-  return `${lines || "- 无证券持仓"}\n- 现金：${cashWeight.toFixed(1)}%\n- 组合总值：${Number(snapshot.total_value).toLocaleString()} ${snapshot.currency}`;
+
+  const [positions, storedAccounts] = await Promise.all([
+    db.select().from(schema.snapshotPositions).where(eq(schema.snapshotPositions.snapshotId, snapshotId)).orderBy(desc(schema.snapshotPositions.weight)).all(),
+    db.select().from(schema.snapshotAccounts).where(eq(schema.snapshotAccounts.snapshotId, snapshotId)).orderBy(schema.snapshotAccounts.name).all(),
+  ]);
+  const accounts = storedAccounts.length ? storedAccounts : [{ id: `legacy-${snapshot.id}`, snapshotId: snapshot.id, accountKey: "legacy", name: "原有账户", cashValue: snapshot.cashValue, cashCurrency: snapshot.currency }];
+  const accountSections = accounts.map((account) => {
+    const accountPositions = positions.filter((item) => item.accountId === account.id || (!item.accountId && account.id === accounts[0].id));
+    const lines = accountPositions.map((item) => {
+      const marketValue=item.quantity*item.price;
+      const cost=item.costPrice==null?"":` · 成本 ${item.costPrice.toLocaleString()} ${item.currency}`;
+      return `- ${item.name}（${item.symbol}）：${item.quantity.toLocaleString()} 股${cost} · 当时价格 ${item.price.toLocaleString()} ${item.currency} · 市值 ${marketValue.toLocaleString()} ${item.currency}`;
+    }).join("\n");
+    return `### ${account.name}\n${lines || "- 无证券持仓"}\n- 现金：${account.cashValue.toLocaleString()} ${account.cashCurrency}`;
+  }).join("\n\n");
+  const totals = positions.reduce<Record<string, number>>((result, item) => {
+    result[item.currency] = (result[item.currency] || 0) + item.quantity * item.price;
+    return result;
+  }, {});
+  for (const account of accounts) totals[account.cashCurrency] = (totals[account.cashCurrency] || 0) + account.cashValue;
+  const totalLines = Object.entries(totals).map(([currency, value]) => `- ${currency} 合计：${value.toLocaleString()} ${currency}`).join("\n");
+  return `${accountSections}\n\n### 全部账户合计\n${totalLines}`;
+}
+
+export async function ownsDecision(db: AppDatabase, decisionId: string, owner: string) {
+  return db.select({ id: schema.decisions.id }).from(schema.decisions)
+    .where(and(eq(schema.decisions.id, decisionId), eq(schema.decisions.userId, owner)))
+    .limit(1)
+    .get();
 }

@@ -1,0 +1,1 @@
+ALTER TABLE `snapshot_positions` ADD `cost_price` real;
