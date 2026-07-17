@@ -102,7 +102,7 @@ export async function observeOfficialClose(symbol:string,provider:MarketDataProv
   return {sessionDate,close:Number(bar.close),currency:market.currency,asOf:String(bar.barAt)};
 }
 
-export function notificationRuntimeStatus(workerEnabled=true){return {workerEnabled,email:emailTransportStatus()};}
+export function notificationRuntimeStatus(workerEnabled=true,environment:NodeJS.ProcessEnv=process.env){return {workerEnabled,email:emailTransportStatus(environment)};}
 function formatPrice(value:number){return new Intl.NumberFormat("zh-CN",{maximumFractionDigits:4}).format(value);}
 function formatScheduledTime(value:Date,timeZone:string){
   return new Intl.DateTimeFormat("zh-CN",{timeZone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(value);

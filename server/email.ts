@@ -3,21 +3,21 @@ import tls from "node:tls";
 
 export type EmailMessage = { to:string; subject:string; text:string };
 
-export function emailTransportStatus() {
+export function emailTransportStatus(environment:NodeJS.ProcessEnv=process.env) {
   return {
-    configured:Boolean(process.env.SMTP_HOST && process.env.SMTP_FROM),
-    from:process.env.SMTP_FROM || "",
+    configured:Boolean(environment.SMTP_HOST && environment.SMTP_FROM),
+    from:environment.SMTP_FROM || "",
   };
 }
 
-export async function sendEmail(message:EmailMessage) {
-  const host=String(process.env.SMTP_HOST||"");
-  const port=Number(process.env.SMTP_PORT||587);
-  const secure=String(process.env.SMTP_SECURE||"").toLowerCase()==="true"||port===465;
-  const from=String(process.env.SMTP_FROM||"");
+export async function sendEmail(message:EmailMessage,environment:NodeJS.ProcessEnv=process.env) {
+  const host=String(environment.SMTP_HOST||"");
+  const port=Number(environment.SMTP_PORT||587);
+  const secure=String(environment.SMTP_SECURE||"").toLowerCase()==="true"||port===465;
+  const from=String(environment.SMTP_FROM||"");
   const envelopeFrom=extractAddress(from);
-  const user=String(process.env.SMTP_USER||"");
-  const pass=String(process.env.SMTP_PASS||"");
+  const user=String(environment.SMTP_USER||"");
+  const pass=String(environment.SMTP_PASS||"");
   if(!host||!from)throw new Error("SMTP 尚未配置");
   for(const value of [message.to,envelopeFrom])if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))throw new Error("邮件地址格式不正确");
 

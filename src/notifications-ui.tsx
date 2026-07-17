@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { api, type NotificationRule } from "./lib/api";
+import { api, type NotificationRule, type SmtpSettings } from "./lib/api";
 
 const statusLabel:Record<string,string>={active:"等待触发",triggered:"已触发",cancelled:"已取消",expired:"已过期"};
 
@@ -29,6 +29,7 @@ export function NotificationCenter({showHeader=false}:{showHeader?:boolean}={}){
       <div className="notice-email-controls"><label className="compact-email-field"><span>通知接收邮箱</span><input type="email" disabled={!emailEnabled} value={email} onChange={event=>{setEmail(event.target.value);setNotice("");}} placeholder="name@example.com"/></label><div className="settings-actions"><button className="secondary" type="button" disabled={!emailEnabled||!email||test.isPending||!settingsQuery.data?.runtime.email.configured} onClick={()=>{if(window.confirm(`向 ${email} 发送一封测试邮件？`))test.mutate();}}>发送测试邮件</button>{settingsDirty&&<button className="primary" type="button" disabled={save.isPending||(emailEnabled&&!email)} onClick={()=>save.mutate()}>{save.isPending?"正在保存":"确定"}</button>}</div></div>
       {!settingsQuery.data?.runtime.email.configured&&<div className="compact-config-warning">SMTP 未配置，暂时无法发送邮件</div>}{notice&&<div className="inline-message">{notice}</div>}{error&&<div className="form-error">{error.message}</div>}
     </div></section>
+    <SmtpSettingsPanel/>
     <section className="panel notification-create-panel"><div className="panel-head"><div><h2>新建一次性提醒</h2><p>时间按所选时区理解，并以 UTC 保存；到点只发送一次邮件。</p></div></div>
       <div className="notification-create-grid"><label><span>标题</span><input value={title} onChange={event=>setTitle(event.target.value)} placeholder="例如：执行第一步操作"/></label><label><span>提醒时间</span><input type="datetime-local" value={scheduledLocal} onChange={event=>setScheduledLocal(event.target.value)}/></label><label><span>IANA 时区</span><input value={timeZone} onChange={event=>setTimeZone(event.target.value)} placeholder="Asia/Shanghai"/></label><label className="notification-action-field"><span>行动内容</span><textarea value={actionText} onChange={event=>setActionText(event.target.value)} placeholder="收到邮件后要执行什么？"/></label></div>
       <div className="settings-actions"><button className="primary" disabled={create.isPending||!title.trim()||!actionText.trim()||!scheduledLocal||!timeZone.trim()} onClick={()=>{let display="";try{display=formatScheduledAt(zonedLocalToUtc(scheduledLocal,timeZone),timeZone);}catch(error){setNotice(error instanceof Error?error.message:"时间或时区无效");return;}if(window.confirm(`确认在 ${display}（${timeZone}）发送一次邮件提醒？`))create.mutate();}}>{create.isPending?"正在创建":"创建提醒"}</button></div>
@@ -37,6 +38,41 @@ export function NotificationCenter({showHeader=false}:{showHeader?:boolean}={}){
       {rulesQuery.isLoading?<div className="list-placeholder">正在读取通知…</div>:items.length?<div className="notification-list">{items.map(item=><NotificationItem key={item.id} item={item} onCancel={()=>cancel.mutate(item.id)}/>)}</div>:<div className="empty notice-empty"><div>○</div><h3>还没有通知规则</h3><p>在新建决策的“风险纪律”步骤中填写明确止损价格，即可选择加入邮件通知。</p><Link href="/decisions/new">新建决策 →</Link></div>}
     </section>
   </div>;
+}
+
+function SmtpSettingsPanel(){
+  const client=useQueryClient();
+  const query=useQuery({queryKey:["smtp-settings"],queryFn:api.smtpSettings});
+  const [form,setForm]=useState({host:"",port:"587",secure:false,from:"",user:"",password:"",clearPassword:false});
+  const [notice,setNotice]=useState("");
+  useEffect(()=>{if(query.data)setForm(()=>({host:query.data.host,port:String(query.data.port||587),secure:query.data.secure,from:query.data.from,user:query.data.user,password:"",clearPassword:false}));},[query.data]);
+  const save=useMutation({
+    mutationFn:()=>api.saveSmtpSettings({host:form.host,port:Number(form.port),secure:form.secure,from:form.from,user:form.user,password:form.password||undefined,clearPassword:form.clearPassword}),
+    onSuccess:async(result:SmtpSettings)=>{
+      setForm(current=>({...current,password:"",clearPassword:false}));
+      setNotice("邮件服务配置已保存并立即生效");
+      client.setQueryData(["smtp-settings"],result);
+      await client.invalidateQueries({queryKey:["notification-settings"]});
+    },
+  });
+  const update=<Key extends keyof typeof form>(key:Key,value:(typeof form)[Key])=>{setForm(current=>({...current,[key]:value}));setNotice("");};
+  const missingPassword=!query.data?.passwordConfigured&&!form.password.trim();
+  const invalid=!form.host.trim()||!form.from.trim()||!Number.isInteger(Number(form.port))||Number(form.port)<1||Number(form.port)>65535||missingPassword;
+  const error=(query.error||save.error) as Error|null;
+  return <section className="panel smtp-settings-panel">
+    <div className="smtp-settings-head"><div><h2>邮件服务配置</h2><p>连接你自己的 SMTP 服务。密码仅写入本机配置文件，读取时不会返回。</p></div><span className={`smtp-status ${query.data?.configured?"ready":"missing"}`}>{query.isLoading?"读取中":query.data?.configured?"已配置":"未配置"}</span></div>
+    <div className="smtp-settings-grid">
+      <label><span>SMTP 服务器</span><input value={form.host} onChange={event=>update("host",event.target.value)} placeholder="smtp.example.com" autoComplete="off"/></label>
+      <label><span>端口</span><input type="number" min="1" max="65535" value={form.port} onChange={event=>update("port",event.target.value)} placeholder="587"/></label>
+      <label className="smtp-wide"><span>发件人</span><input value={form.from} onChange={event=>update("from",event.target.value)} placeholder="投轨 &lt;journal@example.com&gt;" autoComplete="off"/></label>
+      <label><span>用户名</span><input value={form.user} onChange={event=>update("user",event.target.value)} placeholder="通常是邮箱地址" autoComplete="username"/></label>
+      <label><span>密码或应用专用密码</span><input type="password" value={form.password} onChange={event=>update("password",event.target.value)} placeholder={query.data?.passwordConfigured?"已保存；留空保持不变":"请输入 SMTP 密码"} autoComplete="new-password"/></label>
+    </div>
+    <div className="smtp-option-row"><label><input type="checkbox" checked={form.secure} onChange={event=>update("secure",event.target.checked)}/><span>使用直连 TLS（通常用于 465 端口；587 通常不勾选）</span></label>{query.data?.passwordConfigured&&<label><input type="checkbox" checked={form.clearPassword} onChange={event=>update("clearPassword",event.target.checked)}/><span>清除已保存的密码</span></label>}</div>
+    {!query.data?.writable&&<div className="compact-config-warning">出于安全考虑，只能在运行投轨的电脑上修改 SMTP；也可以手动编辑 .env.local。</div>}
+    <div className="smtp-settings-footer"><small>保存到项目根目录的 .env.local，并限制为当前系统用户可读写。</small><button className="primary" type="button" disabled={save.isPending||invalid||!query.data?.writable} onClick={()=>{if(window.confirm("确认把 SMTP 配置保存到这台电脑并立即启用？"))save.mutate();}}>{save.isPending?"正在保存":"保存邮件配置"}</button></div>
+    {notice&&<div className="inline-message">{notice}</div>}{error&&<div className="form-error">{error.message}</div>}
+  </section>;
 }
 
 export function NotificationsPage(){return <main className="page notifications-page"><NotificationCenter showHeader/></main>;}

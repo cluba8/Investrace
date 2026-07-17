@@ -19,6 +19,7 @@ import {
   executionInputSchema,
   notificationRuleInputSchema,
   notificationSettingsInputSchema,
+  smtpSettingsInputSchema,
   portfolioInputSchema,
   reviewInputSchema,
   voidDecisionInputSchema,
@@ -40,6 +41,7 @@ import { sendEmail } from "./email";
 import { notificationRuntimeStatus, processNotificationRules, type NotificationDependencies } from "./notifications";
 import { createMarketDataProvider, type MarketDataFx, type MarketDataProvider } from "./market-data";
 import { recognizePortfolioImage } from "./portfolio-ocr";
+import { saveSmtpSettings, smtpSettingsView } from "./smtp-config";
 
 type BuildAppOptions = {
   databasePath?: string;
@@ -54,6 +56,8 @@ type BuildAppOptions = {
   agentApiTokenScopes?: readonly string[];
   agentApiAllowRemote?: boolean;
   agentPairingUiOrigin?: string;
+  smtpEnvPath?: string;
+  smtpEnvironment?: NodeJS.ProcessEnv;
 };
 
 export async function buildApp(options: BuildAppOptions = {}) {
@@ -65,6 +69,9 @@ export async function buildApp(options: BuildAppOptions = {}) {
   const agentApiToken = options.agentApiToken ?? process.env.AGENT_API_TOKEN ?? "";
   const agentApiAllowRemote = options.agentApiAllowRemote ?? process.env.AGENT_API_ALLOW_REMOTE === "true";
   const agentPairingUiOrigin = String(options.agentPairingUiOrigin ?? process.env.AGENT_PAIRING_UI_ORIGIN ?? "http://127.0.0.1:4174").replace(/\/$/, "");
+  const smtpEnvironment=options.smtpEnvironment??process.env;
+  const smtpEnvPath=options.smtpEnvPath??resolve(process.cwd(),".env.local");
+  const notificationDependencies={...options.notificationDependencies,marketDataProvider:options.notificationDependencies?.marketDataProvider??marketData,deliverEmail:options.notificationDependencies?.deliverEmail??((message:Parameters<typeof sendEmail>[0])=>sendEmail(message,smtpEnvironment))};
   const agentRequestScopes = new WeakMap<object,readonly string[]>();
   await backfillInvestmentCases(db,owner);
 
@@ -86,7 +93,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
 
   let notificationTimer:ReturnType<typeof setInterval>|null=null;
   if(options.notificationWorker){
-    const run=()=>processNotificationRules(db,owner,{...options.notificationDependencies,marketDataProvider:options.notificationDependencies?.marketDataProvider??marketData}).catch(error=>app.log.error(error,"notification worker failed"));
+    const run=()=>processNotificationRules(db,owner,notificationDependencies).catch(error=>app.log.error(error,"notification worker failed"));
     notificationTimer=setInterval(run,2*60_000);notificationTimer.unref();setTimeout(run,2_000).unref();
   }
   app.addHook("onClose", async()=>{if(notificationTimer)clearInterval(notificationTimer);});
@@ -132,7 +139,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
 
   app.get("/api/notification-settings",async()=>{
     const row=await db.select().from(schema.notificationSettings).where(eq(schema.notificationSettings.userId,owner)).limit(1).get();
-    return {email:row?.email||"",emailEnabled:row?.emailEnabled||false,runtime:notificationRuntimeStatus(Boolean(options.notificationWorker))};
+    return {email:row?.email||"",emailEnabled:row?.emailEnabled||false,runtime:notificationRuntimeStatus(Boolean(options.notificationWorker),smtpEnvironment)};
   });
 
   app.put("/api/notification-settings",async(request,reply)=>{
@@ -141,13 +148,23 @@ export async function buildApp(options: BuildAppOptions = {}) {
     const now=new Date().toISOString();
     await db.insert(schema.notificationSettings).values({userId:owner,email:parsed.data.email,emailEnabled:parsed.data.emailEnabled,createdAt:now,updatedAt:now})
       .onConflictDoUpdate({target:schema.notificationSettings.userId,set:{email:parsed.data.email,emailEnabled:parsed.data.emailEnabled,updatedAt:now}}).run();
-    return {email:parsed.data.email,emailEnabled:parsed.data.emailEnabled,runtime:notificationRuntimeStatus(Boolean(options.notificationWorker))};
+    return {email:parsed.data.email,emailEnabled:parsed.data.emailEnabled,runtime:notificationRuntimeStatus(Boolean(options.notificationWorker),smtpEnvironment)};
+  });
+
+  app.get("/api/smtp-settings",async(request)=>({...smtpSettingsView(smtpEnvironment),writable:isLocalConfigurationRequest(request.ip,request.headers["x-forwarded-for"],request.headers["x-real-ip"])}));
+
+  app.put("/api/smtp-settings",async(request,reply)=>{
+    if(!isLocalConfigurationRequest(request.ip,request.headers["x-forwarded-for"],request.headers["x-real-ip"]))return reply.code(403).send({error:"SMTP 凭据只能在运行投轨的本机上配置"});
+    const parsed=smtpSettingsInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"SMTP 设置不完整",issues:parsed.error.issues});
+    try{return {...await saveSmtpSettings(parsed.data,smtpEnvPath,smtpEnvironment),writable:true};}
+    catch(error){request.log.error(error,"failed to save smtp settings");return reply.code(500).send({error:"无法写入本机 SMTP 配置文件"});}
   });
 
   app.post("/api/notification-settings/test",async(_request,reply)=>{
     const settings=await db.select().from(schema.notificationSettings).where(eq(schema.notificationSettings.userId,owner)).limit(1).get();
     if(!settings?.email||!settings.emailEnabled)return reply.code(409).send({error:"请先保存并启用接收邮箱"});
-    try{await sendEmail({to:settings.email,subject:"投轨邮件通知测试",text:"这是一封测试邮件。收到它说明投轨的邮件通知配置可以正常工作。"});}
+    try{await sendEmail({to:settings.email,subject:"投轨邮件通知测试",text:"这是一封测试邮件。收到它说明投轨的邮件通知配置可以正常工作。"},smtpEnvironment);}
     catch(error){return reply.code(503).send({error:error instanceof Error?error.message:"测试邮件发送失败"});}
     return {sent:true,recipient:settings.email};
   });
@@ -155,7 +172,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
   app.get("/api/notifications",async()=>{
     const rules=await db.select().from(schema.notificationRules).where(eq(schema.notificationRules.userId,owner)).orderBy(desc(schema.notificationRules.createdAt)).all();
     const deliveries=await db.select().from(schema.notificationDeliveries).orderBy(desc(schema.notificationDeliveries.attemptedAt)).all();
-    return {items:rules.map(rule=>serializeNotificationRule(rule,deliveries.filter(item=>item.ruleId===rule.id))),runtime:notificationRuntimeStatus(Boolean(options.notificationWorker))};
+    return {items:rules.map(rule=>serializeNotificationRule(rule,deliveries.filter(item=>item.ruleId===rule.id))),runtime:notificationRuntimeStatus(Boolean(options.notificationWorker),smtpEnvironment)};
   });
 
   app.post("/api/notifications",async(request,reply)=>{
@@ -177,7 +194,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
     return {id:rule.id,status:"cancelled"};
   });
 
-  app.post("/api/notifications/check",async()=>({results:await processNotificationRules(db,owner,{...options.notificationDependencies,marketDataProvider:options.notificationDependencies?.marketDataProvider??marketData})}));
+  app.post("/api/notifications/check",async()=>({results:await processNotificationRules(db,owner,notificationDependencies)}));
 
   app.get("/api/bootstrap", async () => {
     const [portfolio, rows,caseRows] = await Promise.all([
@@ -310,7 +327,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
       notificationCapability: {
         settingsEnabled: Boolean(settings?.emailEnabled),
         recipientConfigured: Boolean(settings?.email),
-        deliveryConfigured: notificationRuntimeStatus(Boolean(options.notificationWorker)).email.configured,
+        deliveryConfigured: notificationRuntimeStatus(Boolean(options.notificationWorker),smtpEnvironment).email.configured,
       },
       agent: { clientId: agentClientId(request.headers["x-agent-client-id"]) },
     };
@@ -786,6 +803,7 @@ function generatePairingUserCode() {
 function sha256Sync(value: string) { return createHash("sha256").update(value).digest("hex"); }
 
 async function agentDecisionPreview(db: AppDatabase, owner: string, input: DecisionInput, options: BuildAppOptions) {
+  const smtpEnvironment=options.smtpEnvironment??process.env;
   const [snapshot, settings, caseLink] = await Promise.all([
     latestSnapshot(db, owner),
     db.select().from(schema.notificationSettings).where(eq(schema.notificationSettings.userId, owner)).limit(1).get(),
@@ -795,7 +813,7 @@ async function agentDecisionPreview(db: AppDatabase, owner: string, input: Decis
   const notificationRequested = Boolean(decisionFieldProfiles[input.action].allowsStopLoss && stopLoss?.enabled && stopLoss.emailNotification);
   const warnings: string[] = [];
   if (notificationRequested && (!settings?.emailEnabled || !settings.email)) warnings.push("邮件提醒已经请求，但接收邮箱尚未启用或配置。");
-  if (notificationRequested && !notificationRuntimeStatus(Boolean(options.notificationWorker)).email.configured) warnings.push("邮件提醒规则可以保存，但当前运行环境尚未配置 SMTP，触发时无法发信。");
+  if (notificationRequested && !notificationRuntimeStatus(Boolean(options.notificationWorker),smtpEnvironment).email.configured) warnings.push("邮件提醒规则可以保存，但当前运行环境尚未配置 SMTP，触发时无法发信。");
   return {
     normalizedDecision: { ...input, relationType: caseLink.relationType },
     readiness: decisionReadiness({ ...input, relationType: caseLink.relationType }, { hasSnapshot: Boolean(snapshot) }),
@@ -805,7 +823,7 @@ async function agentDecisionPreview(db: AppDatabase, owner: string, input: Decis
       requested: notificationRequested,
       ruleType: notificationRequested ? "close_below" : null,
       threshold: notificationRequested ? stopLoss?.threshold ?? null : null,
-      emailDeliveryReady: Boolean(settings?.emailEnabled && settings.email && notificationRuntimeStatus(Boolean(options.notificationWorker)).email.configured),
+      emailDeliveryReady: Boolean(settings?.emailEnabled && settings.email && notificationRuntimeStatus(Boolean(options.notificationWorker),smtpEnvironment).email.configured),
     },
     warnings,
   };
@@ -1129,6 +1147,12 @@ function insertPortfolioSnapshot(tx: any, input: PortfolioInput, owner: string, 
 function canonicalSymbol(symbol: string) { return symbol.trim().toUpperCase().replace(/-/g, "."); }
 function inferPositionCurrency(symbol: string, fallback: string) { const value = symbol.toUpperCase(); if (/\.HK$/.test(value)) return "HKD"; if (/\.(SH|SS|SZ|BJ)$/.test(value) || /^\d{6}$/.test(value)) return "CNY"; if (/^[A-Z]/.test(value)) return "USD"; return fallback; }
 function isLoopbackAddress(address: string) { return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1"; }
+function isLocalConfigurationRequest(address:string,forwardedFor:string|string[]|undefined,realIp:string|string[]|undefined){
+  if(!isLoopbackAddress(address))return false;
+  const forwarded=Array.isArray(forwardedFor)?forwardedFor.join(","):forwardedFor;
+  const real=Array.isArray(realIp)?realIp.join(","):realIp;
+  return [forwarded,real].filter(Boolean).every(value=>String(value).split(",").every(item=>isLoopbackAddress(item.trim())));
+}
 function secureTokenEqual(actual: string, expected: string) {
   const left = Buffer.from(actual);
   const right = Buffer.from(expected);

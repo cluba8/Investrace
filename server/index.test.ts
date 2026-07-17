@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, marketQuoteMatches, mergeMarketSearchResults, searchSymbolCandidate } from "./index";
@@ -85,6 +85,23 @@ describe("Investrace API", () => {
     const context = await protectedApp.inject({ method: "GET", url: "/api/agent/v1/context", headers: agentHeaders });
     expect(context.statusCode).toBe(200);
     expect(context.json()).toMatchObject({ apiVersion: "v1", ownerMode: "local-single-user", agent: { clientId: "vitest-agent" } });
+  });
+
+  it("configures SMTP locally without returning the password and blocks direct remote writes",async()=>{
+    const directory=mkdtempSync(join(tmpdir(),"investrace-smtp-"));const envPath=join(directory,".env.local");const environment:NodeJS.ProcessEnv={NODE_ENV:"test"};
+    try{
+      const app=await buildApp({databasePath:":memory:",smtpEnvPath:envPath,smtpEnvironment:environment});apps.push(app);
+      expect((await app.inject({method:"GET",url:"/api/smtp-settings"})).json()).toMatchObject({configured:false,passwordConfigured:false,writable:true});
+      const saved=await app.inject({method:"PUT",url:"/api/smtp-settings",payload:{host:"smtp.example.com",port:587,secure:false,from:"投轨 <journal@example.com>",user:"journal@example.com",password:"local-secret",clearPassword:false}});
+      expect(saved.statusCode).toBe(200);expect(saved.body).not.toContain("local-secret");expect(saved.json()).toMatchObject({host:"smtp.example.com",port:587,secure:false,passwordConfigured:true,configured:true,writable:true});
+      expect(environment).toMatchObject({SMTP_HOST:"smtp.example.com",SMTP_PORT:"587",SMTP_FROM:"投轨 <journal@example.com>",SMTP_PASS:"local-secret"});
+      expect(readFileSync(envPath,"utf8")).toContain('SMTP_PASS="local-secret"');expect(statSync(envPath).mode&0o777).toBe(0o600);
+      const preserved=await app.inject({method:"PUT",url:"/api/smtp-settings",payload:{host:"smtp.changed.example",port:465,secure:true,from:"journal@example.com",user:"journal@example.com",clearPassword:false}});
+      expect(preserved.json()).toMatchObject({host:"smtp.changed.example",passwordConfigured:true});expect(readFileSync(envPath,"utf8")).toContain('SMTP_PASS="local-secret"');
+      expect((await app.inject({method:"PUT",url:"/api/smtp-settings",remoteAddress:"192.168.1.20",payload:{host:"attacker.example",port:587,secure:false,from:"bad@example.com",user:"",clearPassword:true}})).statusCode).toBe(403);
+      expect((await app.inject({method:"GET",url:"/api/smtp-settings",headers:{"x-forwarded-for":"192.168.1.20"}})).json()).toMatchObject({writable:false});
+      expect((await app.inject({method:"PUT",url:"/api/smtp-settings",headers:{"x-forwarded-for":"192.168.1.20"},payload:{host:"attacker.example",port:587,secure:false,from:"bad@example.com",user:"",clearPassword:true}})).statusCode).toBe(403);
+    }finally{rmSync(directory,{recursive:true,force:true});}
   });
 
   it("pairs an Agent through browser approval and supports revocation without manual tokens", async () => {

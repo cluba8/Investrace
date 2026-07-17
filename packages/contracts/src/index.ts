@@ -134,6 +134,16 @@ export const notificationSettingsInputSchema = z.object({
   emailEnabled: z.boolean().default(true),
 });
 
+export const smtpSettingsInputSchema = z.object({
+  host: z.string().trim().min(1,"请填写 SMTP 服务器").max(253),
+  port: z.coerce.number().int().min(1).max(65535),
+  secure: z.boolean().default(false),
+  from: z.string().trim().min(1,"请填写发件人").max(240),
+  user: z.string().trim().max(240).default(""),
+  password: z.string().max(1024).optional(),
+  clearPassword: z.boolean().default(false),
+});
+
 const notificationBaseSchema = z.object({
   decisionId: z.string().nullable().optional(),
   actionText: z.string().trim().min(1),
