@@ -125,13 +125,22 @@ export const agentDecisionCommitInputSchema = z.object({
     context.addIssue({ code: "custom", path: ["confirmation", "finalize"], message: "正式固化决策前必须取得用户明确确认" });
   }
   if (value.mode === "finalized" && value.decision.stopLossPlan?.emailNotification && !value.confirmation.notification) {
-    context.addIssue({ code: "custom", path: ["confirmation", "notification"], message: "创建邮件提醒前必须取得用户明确确认" });
+    context.addIssue({ code: "custom", path: ["confirmation", "notification"], message: "只有用户明确请求提醒时才能创建邮件提醒" });
   }
 });
 
 export const notificationSettingsInputSchema = z.object({
   email: z.string().trim().email("邮箱格式不正确").or(z.literal("")),
   emailEnabled: z.boolean().default(true),
+});
+
+export const webPushSubscriptionInputSchema = z.object({
+  endpoint: z.string().url().max(2048),
+  expirationTime: z.number().nullable().optional(),
+  keys: z.object({
+    p256dh: z.string().min(1).max(1024),
+    auth: z.string().min(1).max(1024),
+  }),
 });
 
 export const smtpSettingsInputSchema = z.object({
@@ -178,7 +187,7 @@ export const agentScheduledNotificationInputSchema = z.object({
   notification: scheduledOnceNotificationInputSchema,
 }).superRefine((value, context) => {
   if (!value.confirmation.notification) {
-    context.addIssue({ code: "custom", path: ["confirmation", "notification"], message: "创建邮件提醒前必须取得用户明确确认" });
+    context.addIssue({ code: "custom", path: ["confirmation", "notification"], message: "只有用户明确请求提醒时才能创建邮件提醒" });
   }
 });
 
@@ -189,8 +198,13 @@ export const executionInputSchema = z.object({
   price: z.coerce.number().positive(),
   quantity: z.coerce.number().positive(),
   fees: z.coerce.number().min(0).default(0),
+  quoteCurrency: z.string().trim().min(1).optional(),
+  settlementCurrency: z.string().trim().min(1).optional(),
+  settlementAmount: z.coerce.number().positive().optional(),
+  settlementFxRate: z.coerce.number().positive().optional(),
+  feesCurrency: z.string().trim().min(1).optional(),
   note: z.string().default(""),
-});
+}).superRefine((value,context)=>{if(value.settlementAmount!=null&&value.settlementFxRate!=null)context.addIssue({code:"custom",path:["settlementAmount"],message:"精确结算金额与结算汇率只能填写一种"});});
 
 export const agentExecutionInputSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(200),

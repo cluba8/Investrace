@@ -5,7 +5,8 @@ export type MarketSearchResult = { symbol:string;name:string;market:string;curre
 export type MarketFx = { ratesPerUsd:{USD:number;CNY:number;HKD:number};asOf:string;source:string;fetchedAt:string;cached:boolean;stale:boolean };
 export type MarketCapabilities={provider:string;mode:"disabled"|"http";protocolVersion:"1.0";configured:boolean;available:boolean;capabilities:{search:boolean;quotes:boolean;history:boolean;fx:boolean;fundamentals:boolean};message:string};
 export type BrokerAccount = { id:string;account_key:string;name:string;cash_value:number;cash_currency:string;positions:Position[] };
-export type Portfolio = { id: string; total_value: number; cash_value: number; currency: string; source: string; created_at: string; totals_by_currency:Record<string,number>;accounts:BrokerAccount[];positions: Position[] };
+export type Portfolio = { id: string; total_value: number; cash_value: number; currency: string; source: string; created_at: string; quotes_updated_at?:string|null;totals_by_currency:Record<string,number>;accounts:BrokerAccount[];positions: Position[] };
+export type PortfolioHistoryItem={id:string;createdAt:string;source:string;totalsByCurrency:Record<string,number>};
 export type Decision = {
   id: string; status: "draft" | "finalized" | "voided"; company: string; symbol: string; action: "buy" | "add" | "reduce" | "sell" | "hold"; decision_date: string;
   case_id:string|null;prior_decision_id:string|null;relation_type:DecisionRelation;
@@ -22,7 +23,8 @@ export type InvestmentCaseDetail={investmentCase:InvestmentCase;decisions:Decisi
 export type StopLossPlan={enabled:boolean;threshold:number|null;actionText:string;startsOn:string;expiresOn:string|null;emailNotification:boolean};
 export type TechnicalAnalysis={enabled:boolean;timeframe:string;marketStructure:string;keyLevels:string;triggerConditions:string;invalidationConditions:string;exitPlan:string;indicators:string};
 export type DecisionAnswers={thesis:string;whyNow:string;opportunityCost:string;marketContext:string;baseCase:string;downside:string;invalidation:string;discipline:string;emotion:string;fundingSource:string;whatChanged:string;technicalAnalysis?:TechnicalAnalysis};
-export type NotificationSettings={email:string;emailEnabled:boolean;runtime:{workerEnabled:boolean;email:{configured:boolean;from:string}}};
+export type NotificationSettings={email:string;emailEnabled:boolean;runtime:{workerEnabled:boolean;email:{configured:boolean;from:string};webPush:{configured:boolean;publicKey:string;subject:string}}};
+export type WebPushStatus={configured:boolean;publicKey:string;subscriptionCount:number};
 export type SmtpSettings={host:string;port:number;secure:boolean;from:string;user:string;passwordConfigured:boolean;configured:boolean;writable:boolean};
 export type NotificationDelivery={id:string;channel:string;recipient:string;subject:string;status:"sent"|"failed"|"skipped";error:string|null;attemptedAt:string;sentAt:string|null};
 export type NotificationRule={id:string;decisionId:string|null;company:string|null;symbol:string|null;ruleType:"close_below"|"scheduled_once";threshold:number|null;actionText:string;schedule:string|null;startsOn:string|null;expiresOn:string|null;scheduledAt:string|null;timeZone:string|null;title:string|null;emailEnabled:boolean;status:"active"|"triggered"|"cancelled"|"expired";lastCheckedSession:string|null;triggeredAt:string|null;triggeredPrice:number|null;cancelledAt:string|null;createdAt:string;deliveries:NotificationDelivery[]};
@@ -60,6 +62,7 @@ export const api = {
     return response.json() as Promise<PortfolioImageImport>;
   },
   savePortfolio: (body: unknown) => request<Portfolio>("/api/portfolio/snapshots", { method: "POST", body: JSON.stringify(body) }),
+  portfolioHistory:()=>request<{items:PortfolioHistoryItem[]}>("/api/portfolio/history"),
   createDecision: (body: unknown) => request<{id:string;status:string}>("/api/decisions", { method: "POST", body: JSON.stringify(body) }),
   updateDecision: (id: string, body: unknown) => request<{id:string;status:string}>(`/api/decisions/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   finalizeDecision: (id: string) => request<{id:string;status:string;markdown:string}>(`/api/decisions/${id}/finalize`, { method: "POST" }),
@@ -73,6 +76,11 @@ export const api = {
   smtpSettings:()=>request<SmtpSettings>("/api/smtp-settings"),
   saveSmtpSettings:(body:unknown)=>request<SmtpSettings>("/api/smtp-settings",{method:"PUT",body:JSON.stringify(body)}),
   testNotificationEmail:()=>request<{sent:boolean;recipient:string}>("/api/notification-settings/test",{method:"POST"}),
+  webPushStatus:()=>request<WebPushStatus>("/api/web-push"),
+  configureWebPush:()=>request<{configured:boolean;publicKey:string}>("/api/web-push/configure",{method:"POST"}),
+  subscribeWebPush:(body:unknown)=>request<{id:string;subscribed:true}>("/api/web-push/subscriptions",{method:"POST",body:JSON.stringify(body)}),
+  unsubscribeWebPush:(endpoint:string)=>request<{subscribed:false}>("/api/web-push/subscriptions",{method:"DELETE",body:JSON.stringify({endpoint})}),
+  testWebPush:()=>request<{sent:number;failed:number}>("/api/web-push/test",{method:"POST"}),
   notifications:()=>request<{items:NotificationRule[];runtime:NotificationSettings["runtime"]}>("/api/notifications"),
   createNotification:(body:unknown)=>request<{id:string;status:string}>("/api/notifications",{method:"POST",body:JSON.stringify(body)}),
   cancelNotification:(id:string)=>request<{id:string;status:string}>(`/api/notifications/${id}/cancel`,{method:"POST"}),

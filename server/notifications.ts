@@ -1,14 +1,17 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import * as schema from "../db/schema";
 import type { AppDatabase } from "./db";
 import { emailTransportStatus, sendEmail, type EmailMessage } from "./email";
 import { createMarketDataProvider, type MarketDataProvider } from "./market-data";
+import { isExpiredPushSubscriptionError, sendWebPush, type WebPushMessage } from "./web-push";
+import { webPushRuntimeStatus } from "./web-push";
 
 export type CloseObservation={sessionDate:string;close:number;currency:string;asOf:string};
 export type NotificationDependencies={
   observeClose?:(symbol:string)=>Promise<CloseObservation|null>;
   marketDataProvider?:MarketDataProvider;
   deliverEmail?:(message:EmailMessage)=>Promise<void>;
+  deliverPush?:(subscription:{endpoint:string;keys:{p256dh:string;auth:string};expirationTime?:number|null},message:WebPushMessage)=>Promise<void>;
   now?:()=>Date;
 };
 
@@ -32,7 +35,7 @@ export async function processNotificationRules(db:AppDatabase,owner:string,deps:
       const subject=`【定时提醒】${rule.title||"投资计划提醒"}`;
       const displayTime=formatScheduledTime(dueAt,rule.timeZone||"UTC");
       const text=[rule.title||"投资计划提醒","",rule.actionText,"",`计划时间：${displayTime}（${rule.timeZone||"UTC"}）`,`UTC：${dueAt.toISOString()}`,"","系统只负责提醒，尚未执行交易。"].join("\n");
-      await recordEmailDelivery(db,rule,settings,deliver,{subject,text},now);
+      await recordDeliveries(db,owner,rule,settings,deliver,deps.deliverPush,{subject,text},now);
       results.push({id:rule.id,status:"triggered"});
       continue;
     }
@@ -60,10 +63,37 @@ export async function processNotificationRules(db:AppDatabase,owner:string,deps:
       "系统只负责提醒，尚未执行交易。请回到投轨记录实际行动或不执行的原因。",
       `行情日期：${observation.sessionDate}`,
     ].join("\n");
-    await recordEmailDelivery(db,rule,settings,deliver,{subject,text},now);
+    await recordDeliveries(db,owner,rule,settings,deliver,deps.deliverPush,{subject,text},now);
     results.push({id:rule.id,status:"triggered",price:observation.close});
   }
   return results;
+}
+
+async function recordDeliveries(db:AppDatabase,owner:string,rule:typeof schema.notificationRules.$inferSelect,settings:typeof schema.notificationSettings.$inferSelect|undefined,deliverEmail:(message:EmailMessage)=>Promise<void>,deliverPush:NotificationDependencies["deliverPush"],message:{subject:string;text:string},attemptedAt:string){
+  await Promise.all([
+    recordEmailDelivery(db,rule,settings,deliverEmail,message,attemptedAt),
+    recordWebPushDeliveries(db,owner,rule,deliverPush||sendWebPush,{title:message.subject,body:rule.actionText,url:rule.decisionId?`/decisions/${rule.decisionId}`:"/notifications",tag:`investrace-${rule.id}`},attemptedAt),
+  ]);
+}
+
+async function recordWebPushDeliveries(db:AppDatabase,owner:string,rule:typeof schema.notificationRules.$inferSelect,deliver:(subscription:{endpoint:string;keys:{p256dh:string;auth:string};expirationTime?:number|null},message:WebPushMessage)=>Promise<void>,message:WebPushMessage,attemptedAt:string){
+  const subscriptions=await db.select().from(schema.webPushSubscriptions).where(and(eq(schema.webPushSubscriptions.userId,owner),isNull(schema.webPushSubscriptions.disabledAt))).all();
+  for(const subscription of subscriptions){
+    const deliveryId=crypto.randomUUID();
+    const target={endpoint:subscription.endpoint,expirationTime:subscription.expirationTime,keys:{p256dh:subscription.p256dh,auth:subscription.auth}};
+    try{
+      await deliver(target,message);
+      const sentAt=new Date().toISOString();
+      db.transaction(tx=>{
+        tx.insert(schema.notificationDeliveries).values({id:deliveryId,ruleId:rule.id,channel:"web_push",recipient:subscription.id,subject:message.title,status:"sent",error:null,attemptedAt,sentAt}).run();
+        tx.update(schema.webPushSubscriptions).set({lastSuccessAt:sentAt,updatedAt:sentAt}).where(eq(schema.webPushSubscriptions.id,subscription.id)).run();
+      });
+    }catch(error){
+      const expired=isExpiredPushSubscriptionError(error);const failedAt=new Date().toISOString();
+      await db.insert(schema.notificationDeliveries).values({id:deliveryId,ruleId:rule.id,channel:"web_push",recipient:subscription.id,subject:message.title,status:"failed",error:error instanceof Error?error.message:"推送失败",attemptedAt,sentAt:null}).run();
+      if(expired)await db.update(schema.webPushSubscriptions).set({disabledAt:failedAt,updatedAt:failedAt}).where(eq(schema.webPushSubscriptions.id,subscription.id)).run();
+    }
+  }
 }
 
 async function recordEmailDelivery(
@@ -102,7 +132,7 @@ export async function observeOfficialClose(symbol:string,provider:MarketDataProv
   return {sessionDate,close:Number(bar.close),currency:market.currency,asOf:String(bar.barAt)};
 }
 
-export function notificationRuntimeStatus(workerEnabled=true,environment:NodeJS.ProcessEnv=process.env){return {workerEnabled,email:emailTransportStatus(environment)};}
+export function notificationRuntimeStatus(workerEnabled=true,environment:NodeJS.ProcessEnv=process.env){return {workerEnabled,email:emailTransportStatus(environment),webPush:webPushRuntimeStatus(environment)};}
 function formatPrice(value:number){return new Intl.NumberFormat("zh-CN",{maximumFractionDigits:4}).format(value);}
 function formatScheduledTime(value:Date,timeZone:string){
   return new Intl.DateTimeFormat("zh-CN",{timeZone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(value);

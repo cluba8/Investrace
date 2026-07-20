@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import * as schema from "../db/schema";
@@ -43,6 +43,28 @@ export async function snapshotById(db: AppDatabase, snapshotId: string, owner: s
     .get();
   if (!snapshot) return null;
   return hydrateSnapshot(db, snapshot);
+}
+
+export async function snapshotHistory(db:AppDatabase,owner:string){
+  const [snapshots,closes]=await Promise.all([
+    db.select().from(schema.portfolioSnapshots).where(eq(schema.portfolioSnapshots.userId,owner)).orderBy(asc(schema.portfolioSnapshots.createdAt),asc(schema.portfolioSnapshots.id)).all(),
+    db.select().from(schema.portfolioValueCloses).where(eq(schema.portfolioValueCloses.userId,owner)).orderBy(asc(schema.portfolioValueCloses.recordedAt)).all(),
+  ]);
+  if(!snapshots.length)return closes.map(close=>({id:close.id,createdAt:close.recordedAt,source:"daily_close",totalsByCurrency:JSON.parse(close.totalsJson) as Record<string,number>}));
+  const snapshotIds=snapshots.map(snapshot=>snapshot.id);
+  const [accounts,positions]=await Promise.all([
+    db.select().from(schema.snapshotAccounts).where(inArray(schema.snapshotAccounts.snapshotId,snapshotIds)).all(),
+    db.select().from(schema.snapshotPositions).where(inArray(schema.snapshotPositions.snapshotId,snapshotIds)).all(),
+  ]);
+  const snapshotItems=snapshots.map(snapshot=>{
+    const totalsByCurrency:Record<string,number>={};
+    const snapshotAccounts=accounts.filter(account=>account.snapshotId===snapshot.id);
+    if(snapshotAccounts.length)for(const account of snapshotAccounts)totalsByCurrency[account.cashCurrency]=(totalsByCurrency[account.cashCurrency]||0)+account.cashValue;
+    else totalsByCurrency[snapshot.currency]=(totalsByCurrency[snapshot.currency]||0)+snapshot.cashValue;
+    for(const position of positions.filter(item=>item.snapshotId===snapshot.id))totalsByCurrency[position.currency]=(totalsByCurrency[position.currency]||0)+position.quantity*position.price;
+    return {id:snapshot.id,createdAt:snapshot.createdAt,source:snapshot.source,totalsByCurrency};
+  });
+  return [...snapshotItems,...closes.map(close=>({id:close.id,createdAt:close.recordedAt,source:"daily_close",totalsByCurrency:JSON.parse(close.totalsJson) as Record<string,number>}))].sort((left,right)=>left.createdAt.localeCompare(right.createdAt)||left.id.localeCompare(right.id));
 }
 
 async function hydrateSnapshot(db: AppDatabase, snapshot: typeof schema.portfolioSnapshots.$inferSelect) {

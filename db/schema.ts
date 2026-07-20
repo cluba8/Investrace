@@ -12,6 +12,24 @@ export const portfolioSnapshots = sqliteTable("portfolio_snapshots", {
   index("snapshots_user_created_idx").on(table.userId, table.createdAt),
 ]);
 
+export const currentPortfolioStates = sqliteTable("current_portfolio_states", {
+  userId: text("user_id").primaryKey(),
+  portfolioJson: text("portfolio_json").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  quotesUpdatedAt: text("quotes_updated_at"),
+});
+
+export const portfolioValueCloses = sqliteTable("portfolio_value_closes", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  closeDate: text("close_date").notNull(),
+  totalsJson: text("totals_json").notNull(),
+  recordedAt: text("recorded_at").notNull(),
+}, (table) => [
+  uniqueIndex("portfolio_value_closes_user_date_idx").on(table.userId, table.closeDate),
+  index("portfolio_value_closes_recorded_idx").on(table.userId, table.recordedAt),
+]);
+
 export const snapshotAccounts = sqliteTable("snapshot_accounts", {
   id: text("id").primaryKey(),
   snapshotId: text("snapshot_id").notNull().references(() => portfolioSnapshots.id),
@@ -95,6 +113,23 @@ export const notificationSettings = sqliteTable("notification_settings", {
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
+
+export const webPushSubscriptions = sqliteTable("web_push_subscriptions", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  endpoint: text("endpoint").notNull(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  expirationTime: integer("expiration_time"),
+  userAgent: text("user_agent").notNull().default(""),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  lastSuccessAt: text("last_success_at"),
+  disabledAt: text("disabled_at"),
+}, (table) => [
+  uniqueIndex("web_push_subscriptions_endpoint_idx").on(table.endpoint),
+  index("web_push_subscriptions_user_active_idx").on(table.userId, table.disabledAt),
+]);
 
 export const fxRateCache = sqliteTable("fx_rate_cache", {
   id: text("id").primaryKey(),
@@ -207,6 +242,11 @@ export const executions = sqliteTable("executions", {
   price: real("price").notNull(),
   quantity: real("quantity").notNull(),
   fees: real("fees").notNull(),
+  quoteCurrency: text("quote_currency"),
+  settlementCurrency: text("settlement_currency"),
+  settlementAmount: real("settlement_amount"),
+  settlementFxRate: real("settlement_fx_rate"),
+  feesCurrency: text("fees_currency"),
   note: text("note").notNull(),
   createdAt: text("created_at").notNull(),
 }, (table) => [

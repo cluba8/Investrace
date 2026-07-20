@@ -281,13 +281,21 @@ SMTP_PASS=replace-with-app-password
 明天下午三点提醒我复核这项计划。
 ```
 
-第一次调用会打开本地“Agent 访问”页面。用户批准一次完整服务访问后，不需要手工复制 Token；但固化决策、补录每笔成交和创建每封邮件提醒仍分别需要明确确认。
+第一次调用会打开本地“Agent 访问”页面。用户批准一次完整服务访问后，不需要手工复制 Token。固化决策和补录每笔成交仍分别需要明确确认；在决策语境中，用户明确说“提醒我”或“创建提醒”本身就是邮件提醒授权，不再另行索要发送确认。
 
 也可以直接运行确定性的客户端：
 
 ```bash
 node .agents/skills/investrace/scripts/investrace-client.mjs context
 ```
+
+将仓库内的最新 Skill 安全同步到 Codex 当前用户目录（只更新 Investrace Skill 的四个已知文件，不删除目标目录中的其他内容）：
+
+```bash
+./scripts/install-codex-skill.sh
+```
+
+默认目标是 `$HOME/.codex/skills/investrace`；可通过 `INVESTRACE_CODEX_SKILLS_ROOT` 指定另一个本地 Skills 根目录。脚本同步后会用 `cmp` 验证 `SKILL.md` 和 `references/api.md` 与仓库版本完全一致。
 
 完整契约见 [Agent API OpenAPI](openapi/agent-api.yaml)。新的客户端变量使用 `INVESTRACE_*` 前缀，旧的 `INVESTMENT_JOURNAL_*` 名称仍作为兼容别名。
 
@@ -317,6 +325,12 @@ npm run start:lan
 局域网命令会把无登录的 Web 和普通 API 暴露给同一网络中的设备，只能在可信网络中使用。云端或多用户部署需要先补充身份认证、授权、TLS、限流和数据隔离。
 
 所有配置项及默认值见 [`.env.example`](.env.example)。
+
+### PWA 实时通知
+
+通知页可以为当前设备开启标准 Web Push。Mac 浏览器可以直接授权；iPhone/iPad 需要先把网站添加到主屏幕，再从 Web App 内点击“开启本设备实时通知”。本地模式可在通知页生成 VAPID 密钥并安全写入 `.env.local`；云端部署应通过 `WEB_PUSH_VAPID_PUBLIC_KEY`、`WEB_PUSH_VAPID_PRIVATE_KEY` 和 `WEB_PUSH_VAPID_SUBJECT` 注入密钥。提醒触发时会同时尝试所有有效 Push 订阅和已启用邮件，并分别保留投递记录。
+
+Service Worker 只展示用户可见通知，点击后打开关联决策或通知中心。VAPID 私钥不会返回给浏览器，也不存入 SQLite。
 
 ## 🛠️ 开发与验证
 

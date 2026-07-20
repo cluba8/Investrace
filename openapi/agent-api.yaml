@@ -401,6 +401,11 @@ components:
         price: { type: number, exclusiveMinimum: 0 }
         quantity: { type: number, exclusiveMinimum: 0 }
         fees: { type: number, minimum: 0, default: 0 }
+        quoteCurrency: { type: string, description: Broker-reported trade/quote currency; defaults to the security currency }
+        settlementCurrency: { type: string, description: Explicit broker cash settlement currency; required for cross-currency settlement and must match the selected account cash currency }
+        settlementAmount: { type: number, exclusiveMinimum: 0, description: Exact broker settlement principal in settlementCurrency, excluding fees; mutually exclusive with settlementFxRate }
+        settlementFxRate: { type: number, exclusiveMinimum: 0, description: Settlement-currency units per one quote-currency unit; mutually exclusive with settlementAmount }
+        feesCurrency: { type: string, description: Currency in which fees is denominated; required for non-zero cross-currency fees unless unambiguously the settlement currency }
         note: { type: string, default: "" }
     DraftCleanupCommit:
       type: object
@@ -427,7 +432,7 @@ components:
           required: [execution]
           properties:
             execution: { const: true }
-        execution: { $ref: "#/components/schemas/ExecutionInput", description: Buy cash impact is price × quantity + fees; sell cash impact is price × quantity − fees. Security and account cash currencies must match. }
+        execution: { $ref: "#/components/schemas/ExecutionInput", description: Same-currency trades remain price × quantity ± fees. Cross-currency trades require an explicit exact settlement principal or settlement FX rate; the service never uses market FX for broker cash accounting. }
     ExecutionCommitResult:
       type: object
       required: [id, decisionId, execution, portfolioBeforeSnapshotId, portfolioSnapshotId, portfolio, executionProgress, auditRequestId, replayed]
