@@ -198,6 +198,26 @@ export const agentApiRequests = sqliteTable("agent_api_requests", {
   index("agent_requests_user_created_idx").on(table.userId, table.createdAt),
 ]);
 
+export const cashLedgerEntries = sqliteTable("cash_ledger_entries", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  accountKey: text("account_key").notNull(),
+  entryType: text("entry_type").notNull(),
+  amount: real("amount").notNull(),
+  currency: text("currency").notNull(),
+  occurredAt: text("occurred_at").notNull(),
+  note: text("note").notNull(),
+  reference: text("reference"),
+  source: text("source").notNull(),
+  reversalOfId: text("reversal_of_id"),
+  portfolioBeforeSnapshotId: text("portfolio_before_snapshot_id").notNull().references(() => portfolioSnapshots.id),
+  portfolioSnapshotId: text("portfolio_snapshot_id").notNull().references(() => portfolioSnapshots.id),
+  auditRequestId: text("audit_request_id").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("cash_ledger_user_account_occurred_idx").on(table.userId, table.accountKey, table.occurredAt),
+]);
+
 export const agentAccessTokens = sqliteTable("agent_access_tokens", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull(),
@@ -247,6 +267,11 @@ export const executions = sqliteTable("executions", {
   settlementAmount: real("settlement_amount"),
   settlementFxRate: real("settlement_fx_rate"),
   feesCurrency: text("fees_currency"),
+  settlementSource: text("settlement_source"),
+  settlementAsOf: text("settlement_as_of"),
+  settlementRateType: text("settlement_rate_type"),
+  settlementStatus: text("settlement_status"),
+  settlementAuditJson: text("settlement_audit_json"),
   note: text("note").notNull(),
   createdAt: text("created_at").notNull(),
 }, (table) => [

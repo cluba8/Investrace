@@ -191,6 +191,24 @@ export const agentScheduledNotificationInputSchema = z.object({
   }
 });
 
+const contractNoteMoneySchema=z.object({
+  fieldName:z.string().trim().min(1),
+  amount:z.coerce.number().positive().optional(),
+  currency:z.string().trim().min(1),
+}).transform(value=>value.amount==null?undefined:{...value,amount:value.amount});
+
+const stockConnectContractNoteSchema=z.object({
+  broker:z.string().trim().min(1),
+  channel:z.literal("stock_connect").default("stock_connect"),
+  settlementPrincipal:contractNoteMoneySchema.optional(),
+  netCashAmount:contractNoteMoneySchema.optional(),
+  brokerSettlementRate:z.object({fieldName:z.string().trim().min(1),rate:z.coerce.number().positive().optional(),quoteCurrency:z.string().trim().min(1).default("HKD"),settlementCurrency:z.string().trim().min(1).default("CNY"),asOf:z.string().min(1).optional()}).transform(value=>value.rate==null?undefined:{...value,rate:value.rate}).optional(),
+  rawFields:z.record(z.string(),z.union([z.string(),z.number(),z.boolean(),z.null()])).default({}),
+}).superRefine((value,context)=>{
+  const supplied=[value.settlementPrincipal,value.netCashAmount,value.brokerSettlementRate].filter(Boolean).length;
+  if(supplied>1)context.addIssue({code:"custom",message:"交割单结算本金、净现金额与券商结算汇率最多填写一种",path:["settlementPrincipal"]});
+});
+
 export const executionInputSchema = z.object({
   accountKey: z.string().trim().min(1).optional(),
   side: z.enum(["buy", "sell"]),
@@ -203,8 +221,14 @@ export const executionInputSchema = z.object({
   settlementAmount: z.coerce.number().positive().optional(),
   settlementFxRate: z.coerce.number().positive().optional(),
   feesCurrency: z.string().trim().min(1).optional(),
+  stockConnect: z.boolean().default(false),
+  contractNote: stockConnectContractNoteSchema.optional(),
   note: z.string().default(""),
-}).superRefine((value,context)=>{if(value.settlementAmount!=null&&value.settlementFxRate!=null)context.addIssue({code:"custom",path:["settlementAmount"],message:"精确结算金额与结算汇率只能填写一种"});});
+}).superRefine((value,context)=>{
+  if(value.settlementAmount!=null&&value.settlementFxRate!=null)context.addIssue({code:"custom",path:["settlementAmount"],message:"精确结算金额与结算汇率只能填写一种"});
+  if(value.stockConnect&&!value.contractNote)context.addIssue({code:"custom",path:["contractNote"],message:"港股通成交需要填写券商和交割单原始字段"});
+  if(value.contractNote&&!value.stockConnect)context.addIssue({code:"custom",path:["stockConnect"],message:"提交港股通交割单时必须启用港股通模式"});
+});
 
 export const agentExecutionInputSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(200),
@@ -215,6 +239,22 @@ export const agentExecutionInputSchema = z.object({
     context.addIssue({ code: "custom", path: ["confirmation", "execution"], message: "补录成交并更新持仓前必须取得用户明确确认" });
   }
 });
+
+export const cashDepositInputSchema=z.object({
+  accountKey:z.string().trim().min(1),
+  occurredAt:z.string().trim().min(1).refine(value=>Number.isFinite(new Date(value).getTime()),"入金时间无效"),
+  amount:z.coerce.number().positive(),
+  currency:z.string().trim().min(1),
+  note:z.string().default(""),
+  reference:z.string().trim().min(1).optional(),
+});
+
+export const agentCashDepositInputSchema=z.object({
+  idempotencyKey:z.string().trim().min(8).max(200),
+  confirmation:z.object({cashDeposit:z.boolean().default(false)}),
+  deposit:cashDepositInputSchema,
+}).superRefine((value,context)=>{if(!value.confirmation.cashDeposit)context.addIssue({code:"custom",path:["confirmation","cashDeposit"],message:"记录现金入金并更新组合前必须取得用户明确确认"});});
+export type CashDepositInput=z.infer<typeof cashDepositInputSchema>;
 
 export const agentDraftCleanupInputSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(200),

@@ -8,6 +8,8 @@ import { and, countDistinct, desc, eq, getTableColumns, isNull } from "drizzle-o
 import * as schema from "../db/schema";
 import {
   correctionInputSchema,
+  agentCashDepositInputSchema,
+  cashDepositInputSchema,
   agentDraftCleanupInputSchema,
   agentExecutionInputSchema,
   agentScheduledNotificationInputSchema,
@@ -25,6 +27,7 @@ import {
   reviewInputSchema,
   voidDecisionInputSchema,
   type AgentDecisionCommitInput,
+  type CashDepositInput,
   type DecisionInput,
   type ExecutionInput,
   type PortfolioInput,
@@ -75,6 +78,9 @@ export async function buildApp(options: BuildAppOptions = {}) {
   const agentPairingUiOrigin = String(options.agentPairingUiOrigin ?? process.env.AGENT_PAIRING_UI_ORIGIN ?? "http://127.0.0.1:4174").replace(/\/$/, "");
   const smtpEnvironment=options.smtpEnvironment??process.env;
   const smtpEnvPath=options.smtpEnvPath??resolve(process.cwd(),".env.local");
+  const marketFxFetcher=options.marketFxFetcher||(()=>marketData.fx());
+  const marketFxNow=options.marketFxNow||(()=>new Date());
+  const executionFxResolver=()=>settlementMarketFx(db,marketFxFetcher,marketFxNow());
   const notificationDependencies={...options.notificationDependencies,marketDataProvider:options.notificationDependencies?.marketDataProvider??marketData,deliverEmail:options.notificationDependencies?.deliverEmail??((message:Parameters<typeof sendEmail>[0])=>sendEmail(message,smtpEnvironment)),deliverPush:options.notificationDependencies?.deliverPush??((subscription:Parameters<typeof sendWebPush>[0],message:Parameters<typeof sendWebPush>[1])=>sendWebPush(subscription,message,smtpEnvironment))};
   const agentRequestScopes = new WeakMap<object,readonly string[]>();
   await backfillInvestmentCases(db,owner);
@@ -112,7 +118,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
 
   app.get<{ Querystring: { symbols?: string } }>("/api/market/quotes", async (request) => {
     const symbols = [...new Set(String(request.query.symbols || "").split(",").map(item => item.trim()).filter(Boolean))].slice(0, 100);
-    const quotes = await Promise.all(symbols.map(symbol=>marketData.quote(symbol)));
+    const quotes = marketData.quotes?await marketData.quotes(symbols):await Promise.all(symbols.map(symbol=>marketData.quote(symbol)));
     const fetchedAt = new Date().toISOString();
     await updateCurrentPortfolioQuotes(db,owner,quotes,fetchedAt);
     return { quotes, fetchedAt };
@@ -120,7 +126,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
 
   app.get("/api/market/fx", async (_request, reply) => {
     try {
-      return await cachedMarketFx(db,options.marketFxFetcher||(()=>marketData.fx()),options.marketFxNow?.()||new Date());
+      return await cachedMarketFx(db,marketFxFetcher,marketFxNow());
     } catch (error) {
       return reply.code(503).send({ error:error instanceof Error?error.message:"汇率服务暂不可用" });
     }
@@ -252,7 +258,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
   app.post("/api/notifications/check",async()=>({results:await processNotificationRules(db,owner,notificationDependencies)}));
 
   app.get("/api/bootstrap", async () => {
-    const [portfolio, rows,caseRows] = await Promise.all([
+    const [portfolio, rows,caseRows,cashLedger] = await Promise.all([
       currentPortfolio(db, owner),
       db.select({
         ...getTableColumns(schema.decisions),
@@ -267,8 +273,22 @@ export async function buildApp(options: BuildAppOptions = {}) {
         .limit(100)
         .all(),
       db.select().from(schema.investmentCases).where(eq(schema.investmentCases.userId,owner)).orderBy(desc(schema.investmentCases.updatedAt)).all(),
+      db.select().from(schema.cashLedgerEntries).where(eq(schema.cashLedgerEntries.userId,owner)).orderBy(desc(schema.cashLedgerEntries.occurredAt)).limit(100).all(),
     ]);
-    return { portfolio, decisions: rows.map(serializeDecision), investmentCases:caseRows.map(item=>serializeInvestmentCase(item,rows.find(row=>row.caseId===item.id)?.id||null)), actionQueue: await buildActionQueue(db, rows) };
+    return { portfolio, decisions: rows.map(serializeDecision), investmentCases:caseRows.map(item=>serializeInvestmentCase(item,rows.find(row=>row.caseId===item.id)?.id||null)),cashLedger:cashLedger.map(serializeCashLedgerEntry), actionQueue: await buildActionQueue(db, rows) };
+  });
+
+  app.get<{Querystring:{accountKey?:string}}>("/api/cash-ledger",async request=>{
+    const condition=request.query.accountKey?and(eq(schema.cashLedgerEntries.userId,owner),eq(schema.cashLedgerEntries.accountKey,request.query.accountKey)):eq(schema.cashLedgerEntries.userId,owner);
+    const items=await db.select().from(schema.cashLedgerEntries).where(condition).orderBy(desc(schema.cashLedgerEntries.occurredAt)).limit(250).all();return {items:items.map(serializeCashLedgerEntry)};
+  });
+  app.post("/api/cash-ledger/deposits",async(request,reply)=>{
+    if(!isLoopbackAddress(request.ip))return reply.code(403).send({error:"现金入金页面只能在本机使用"});
+    const body=request.body as Record<string,unknown>;if(body?.confirmed!==true)return reply.code(400).send({error:"请确认本次现金入金"});
+    const validated=cashDepositInputSchema.safeParse(body);
+    if(!validated.success)return reply.code(400).send({error:"现金入金信息不完整",issues:validated.error.issues});
+    try{return reply.code(201).send(await recordCashDeposit(db,owner,validated.data,{clientId:"local-ui",idempotencyKey:`local-ui-${crypto.randomUUID()}`,requestHash:await sha256(stableJson(validated.data)),source:"local_ui"}));}
+    catch(error){if(error instanceof ExecutionWriteError)return reply.code(error.statusCode).send({error:error.message,code:error.code});throw error;}
   });
 
   app.get<{Params:{id:string}}>("/api/investment-cases/:id",async(request,reply)=>{
@@ -367,11 +387,12 @@ export async function buildApp(options: BuildAppOptions = {}) {
   });
 
   app.get("/api/agent/v1/context", async (request) => {
-    const [portfolio, caseRows, decisionRows, settings] = await Promise.all([
+    const [portfolio, caseRows, decisionRows, settings,cashLedger] = await Promise.all([
       currentPortfolio(db, owner),
       db.select().from(schema.investmentCases).where(and(eq(schema.investmentCases.userId, owner), eq(schema.investmentCases.status, "active"))).orderBy(desc(schema.investmentCases.updatedAt)).all(),
       db.select().from(schema.decisions).where(eq(schema.decisions.userId, owner)).orderBy(desc(schema.decisions.updatedAt)).limit(100).all(),
       db.select().from(schema.notificationSettings).where(eq(schema.notificationSettings.userId, owner)).limit(1).get(),
+      db.select().from(schema.cashLedgerEntries).where(eq(schema.cashLedgerEntries.userId,owner)).orderBy(desc(schema.cashLedgerEntries.occurredAt)).limit(100).all(),
     ]);
     return {
       apiVersion: "v1",
@@ -379,6 +400,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
       portfolio,
       investmentCases: caseRows.map(item => serializeInvestmentCase(item, decisionRows.find(row => row.caseId === item.id)?.id || null)),
       recentDecisions: decisionRows.slice(0, 20).map(serializeDecision),
+      cashLedger:cashLedger.map(serializeCashLedgerEntry),
       notificationCapability: {
         settingsEnabled: Boolean(settings?.emailEnabled),
         recipientConfigured: Boolean(settings?.email),
@@ -474,13 +496,28 @@ export async function buildApp(options: BuildAppOptions = {}) {
       return reply.send({...JSON.parse(existing.responseJson),replayed:true});
     }
     try{
-      const result=await recordExecution(db,owner,request.params.id,input.execution,{clientId:agentClientId(request.headers["x-agent-client-id"]),idempotencyKey:input.idempotencyKey,requestHash});
+      const result=await recordExecution(db,owner,request.params.id,input.execution,executionFxResolver,{clientId:agentClientId(request.headers["x-agent-client-id"]),idempotencyKey:input.idempotencyKey,requestHash});
       return reply.code(201).send(result);
     }catch(error){
       const concurrent=await db.select().from(schema.agentApiRequests).where(and(eq(schema.agentApiRequests.userId,owner),eq(schema.agentApiRequests.idempotencyKey,input.idempotencyKey))).limit(1).get();
       if(concurrent&&concurrent.requestHash===requestHash)return reply.send({...JSON.parse(concurrent.responseJson),replayed:true});
       if(error instanceof ExecutionWriteError)return reply.code(error.statusCode).send({error:error.message,code:error.code});
       throw error;
+    }
+  });
+
+  app.post("/api/agent/v1/cash-ledger/deposits",async(request,reply)=>{
+    if(!agentCan(agentRequestScopes.get(request),"cash:write"))return reply.code(403).send({error:"当前 Agent 授权不包含现金流水写入，请重新完成网页授权",code:"agent_scope_required",requiredScope:"journal:full_access"});
+    const parsed=agentCashDepositInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"Agent 现金入金请求不完整",code:"agent_request_invalid",issues:parsed.error.issues});
+    const input=parsed.data;const requestHash=await sha256(stableJson(input));
+    const existing=await db.select().from(schema.agentApiRequests).where(and(eq(schema.agentApiRequests.userId,owner),eq(schema.agentApiRequests.idempotencyKey,input.idempotencyKey))).limit(1).get();
+    if(existing){if(existing.requestHash!==requestHash)return reply.code(409).send({error:"该幂等键已经用于另一份请求",code:"idempotency_conflict"});return reply.send({...JSON.parse(existing.responseJson),replayed:true});}
+    try{return reply.code(201).send(await recordCashDeposit(db,owner,input.deposit,{clientId:agentClientId(request.headers["x-agent-client-id"]),idempotencyKey:input.idempotencyKey,requestHash,source:"agent_api"}));}
+    catch(error){
+      const concurrent=await db.select().from(schema.agentApiRequests).where(and(eq(schema.agentApiRequests.userId,owner),eq(schema.agentApiRequests.idempotencyKey,input.idempotencyKey))).limit(1).get();
+      if(concurrent&&concurrent.requestHash===requestHash)return reply.send({...JSON.parse(concurrent.responseJson),replayed:true});
+      if(error instanceof ExecutionWriteError)return reply.code(error.statusCode).send({error:error.message,code:error.code});throw error;
     }
   });
 
@@ -706,7 +743,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
   app.post<{ Params: { id: string } }>("/api/decisions/:id/executions", async (request, reply) => {
     const parsed = executionInputSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "成交数据不完整", issues: parsed.error.issues });
-    try{const result=await recordExecution(db,owner,request.params.id,parsed.data);return reply.code(201).send({id:result.id,portfolioSnapshotId:result.portfolioSnapshotId});}
+    try{const result=await recordExecution(db,owner,request.params.id,parsed.data,executionFxResolver);return reply.code(201).send({id:result.id,portfolioSnapshotId:result.portfolioSnapshotId});}
     catch(error){if(error instanceof ExecutionWriteError)return reply.code(error.statusCode).send({error:error.message});throw error;}
   });
 
@@ -1044,10 +1081,17 @@ function serializeExecution(row: typeof schema.executions.$inferSelect) {
     settlement_amount: row.settlementAmount,
     settlement_fx_rate: row.settlementFxRate,
     fees_currency: row.feesCurrency,
+    settlement_source: row.settlementSource,
+    settlement_as_of: row.settlementAsOf,
+    settlement_rate_type: row.settlementRateType,
+    settlement_status: row.settlementStatus,
+    settlement_audit: row.settlementAuditJson?JSON.parse(row.settlementAuditJson):null,
     note: row.note,
     created_at: row.createdAt,
   };
 }
+
+function serializeCashLedgerEntry(row:typeof schema.cashLedgerEntries.$inferSelect){return {id:row.id,accountKey:row.accountKey,type:row.entryType,amount:row.amount,currency:row.currency,occurredAt:row.occurredAt,note:row.note,reference:row.reference,source:row.source,reversalOfId:row.reversalOfId,portfolioBeforeSnapshotId:row.portfolioBeforeSnapshotId,portfolioSnapshotId:row.portfolioSnapshotId,auditRequestId:row.auditRequestId,createdAt:row.createdAt};}
 
 function serializeReview(row: typeof schema.reviews.$inferSelect) {
   return {
@@ -1103,11 +1147,29 @@ type PortfolioSnapshot = NonNullable<Awaited<ReturnType<typeof latestSnapshot>>>
 class PortfolioExecutionError extends Error {}
 class ExecutionWriteError extends Error {constructor(message:string,readonly statusCode:400|404|409,readonly code:string){super(message);}}
 
+async function recordCashDeposit(db:AppDatabase,owner:string,input:CashDepositInput,audit:{clientId:string;idempotencyKey:string;requestHash:string;source:"agent_api"|"local_ui"}){
+  const [before,beforeSnapshot]=await Promise.all([currentPortfolio(db,owner),latestSnapshot(db,owner)]);
+  if(!before||!beforeSnapshot)throw new ExecutionWriteError("请先建立组合，再记录现金入金",409,"portfolio_required");
+  const selected=before.accounts.find(account=>account.account_key===input.accountKey);if(!selected)throw new ExecutionWriteError("所选券商账户不存在，请使用 context 返回的准确 accountKey",404,"account_not_found");
+  const currency=input.currency.toUpperCase();if(currency!==selected.cash_currency.toUpperCase())throw new ExecutionWriteError(`入金币种 ${currency} 与账户现金币种 ${selected.cash_currency} 不一致；系统不会自动换汇`,409,"cash_currency_mismatch");
+  const occurredAt=new Date(input.occurredAt).toISOString();const now=new Date().toISOString();const ledgerId=crypto.randomUUID();const portfolioSnapshotId=crypto.randomUUID();const auditRequestId=crypto.randomUUID();
+  const accounts=before.accounts.map(account=>({accountKey:account.account_key,name:account.name,cashValue:account.cash_value+(account.account_key===input.accountKey?input.amount:0),cashCurrency:account.cash_currency,positions:account.positions.map(position=>({symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,currency:position.currency,sector:position.sector||""}))}));
+  const portfolio=portfolioInputSchema.parse({currency:before.currency,source:"manual",accounts});const afterCash=selected.cash_value+input.amount;
+  const priorQuotesUpdatedAt=(before as {quotes_updated_at?:unknown}).quotes_updated_at;const quotesUpdatedAt=typeof priorQuotesUpdatedAt==="string"?priorQuotesUpdatedAt:now;
+  const response={id:ledgerId,cashLedgerId:ledgerId,type:"deposit",accountKey:input.accountKey,currency,amount:input.amount,occurredAt,note:input.note,reference:input.reference??null,source:audit.source,portfolioBeforeSnapshotId:beforeSnapshot.id,portfolioSnapshotId,beforeAccountCash:selected.cash_value,afterAccountCash:afterCash,auditRequestId,replayed:false};
+  db.transaction(tx=>{
+    upsertCurrentPortfolio(tx,portfolio,owner,now,quotesUpdatedAt,portfolioSnapshotId,"cash_deposit");insertPortfolioSnapshot(tx,portfolio,owner,"cash_deposit",now,portfolioSnapshotId);
+    tx.insert(schema.cashLedgerEntries).values({id:ledgerId,userId:owner,accountKey:input.accountKey,entryType:"deposit",amount:input.amount,currency,occurredAt,note:input.note,reference:input.reference??null,source:audit.source,reversalOfId:null,portfolioBeforeSnapshotId:beforeSnapshot.id,portfolioSnapshotId,auditRequestId,createdAt:now}).run();
+    tx.insert(schema.agentApiRequests).values({id:auditRequestId,userId:owner,clientId:audit.clientId,operation:"cash.deposit.create",idempotencyKey:audit.idempotencyKey,requestHash:audit.requestHash,decisionId:null,responseJson:JSON.stringify(response),createdAt:now}).run();
+  });return response;
+}
+
 async function recordExecution(
   db:AppDatabase,
   owner:string,
   decisionId:string,
   input:ExecutionInput,
+  fxResolver:()=>Promise<SettlementMarketFx>,
   audit?:{clientId:string;idempotencyKey:string;requestHash:string},
 ){
   const decision=await findDecision(db,decisionId,owner);
@@ -1117,11 +1179,11 @@ async function recordExecution(
   if(!before)throw new ExecutionWriteError("请先建立组合，再记录会影响持仓的成交",409,"portfolio_required");
   if(!beforeSnapshot)throw new ExecutionWriteError("请先建立组合快照，再记录会影响持仓的成交",409,"portfolio_snapshot_required");
   const accountKey=input.accountKey||(before.accounts.length===1?before.accounts[0].account_key:undefined);
-  let portfolio:PortfolioInput;let settlement:ExecutionSettlement;
-  try{({portfolio,settlement}=portfolioAfterExecution(before,decision,{...input,accountKey}));}
+  let portfolio:PortfolioInput;let settlement:ExecutionSettlement;let resolvedInput:ExecutionInput;
+  try{resolvedInput=await resolveStockConnectExecution(before,decision,{...input,accountKey},fxResolver);({portfolio,settlement}=portfolioAfterExecution(before,decision,resolvedInput));}
   catch(error){if(error instanceof PortfolioExecutionError)throw new ExecutionWriteError(error.message,409,"portfolio_execution_conflict");throw error;}
   const id=crypto.randomUUID();const portfolioSnapshotId=crypto.randomUUID();const auditRequestId=audit?crypto.randomUUID():null;const now=new Date().toISOString();
-  const execution={id,decisionId,accountKey:accountKey!,portfolioBeforeSnapshotId:beforeSnapshot.id,portfolioSnapshotId,side:input.side,executedAt:input.executedAt,price:input.price,quantity:input.quantity,fees:input.fees,quoteCurrency:settlement.quoteCurrency,settlementCurrency:settlement.settlementCurrency,settlementAmount:settlement.cashPrincipal,settlementFxRate:settlement.settlementFxRate,feesCurrency:settlement.feesCurrency,note:input.note,createdAt:now};
+  const execution={id,decisionId,accountKey:accountKey!,portfolioBeforeSnapshotId:beforeSnapshot.id,portfolioSnapshotId,side:input.side,executedAt:input.executedAt,price:input.price,quantity:input.quantity,fees:input.fees,quoteCurrency:settlement.quoteCurrency,settlementCurrency:settlement.settlementCurrency,settlementAmount:settlement.cashPrincipal,settlementFxRate:settlement.settlementFxRate,feesCurrency:settlement.feesCurrency,settlementSource:settlement.source,settlementAsOf:settlement.asOf,settlementRateType:settlement.rateType,settlementStatus:settlement.status,settlementAuditJson:settlement.audit?JSON.stringify(settlement.audit):null,note:input.note,createdAt:now};
   const existingExecutions=await db.select().from(schema.executions).where(eq(schema.executions.decisionId,decisionId)).orderBy(schema.executions.executedAt).all();
   const response={id,decisionId,execution,portfolioBeforeSnapshotId:beforeSnapshot.id,portfolioSnapshotId,portfolio:{currency:portfolio.currency,cashValue:portfolio.cashValue,accounts:portfolio.accounts},executionProgress:executionProgress(decision,[...existingExecutions.map(serializeExecution),execution]),auditRequestId,replayed:false};
   db.transaction(tx=>{
@@ -1135,7 +1197,32 @@ async function recordExecution(
   return response;
 }
 
-type ExecutionSettlement={quoteCurrency:string;settlementCurrency:string;cashPrincipal:number;cashFees:number;settlementFxRate:number|null;feesCurrency:string};
+type SettlementAudit={stockConnect:boolean;broker:string;contractNote:NonNullable<ExecutionInput["contractNote"]>;calculation:{grossQuoteAmount:number;rounding:string}};
+type ExecutionSettlement={quoteCurrency:string;settlementCurrency:string;cashPrincipal:number;cashFees:number;settlementFxRate:number|null;feesCurrency:string;source:string;asOf:string|null;rateType:string|null;status:"final"|"provisional"|"estimated";audit:SettlementAudit|null};
+
+const roundCash=(value:number)=>Math.round((value+Number.EPSILON)*100)/100;
+
+type SettlementMarketFx={rate:number;source:string;asOf:string;fetchedAt:string};
+async function resolveStockConnectExecution(snapshot:PortfolioSnapshot,decision:DecisionRow,input:ExecutionInput,resolver:()=>Promise<SettlementMarketFx>):Promise<ExecutionInput>{
+  if(!input.stockConnect)return input;
+  const account=snapshot.accounts.find(item=>item.account_key===input.accountKey);
+  if(!account)throw new PortfolioExecutionError("港股通成交需要选择有效的券商账户");
+  const quoteCurrency=(input.quoteCurrency||inferPositionCurrency(decision.symbol,account.cash_currency)).toUpperCase();
+  const settlementCurrency=(input.settlementCurrency||account.cash_currency).toUpperCase();
+  if(quoteCurrency!=="HKD"||settlementCurrency!=="CNY")throw new PortfolioExecutionError("港股通模式仅接受 HKD 报价、CNY 结算的成交");
+  const note=input.contractNote!;const base={...input,quoteCurrency,settlementCurrency,feesCurrency:(input.feesCurrency||(input.fees===0?"CNY":"")).toUpperCase()||undefined};
+  if(note.settlementPrincipal){if(note.settlementPrincipal.currency.toUpperCase()!=="CNY")throw new PortfolioExecutionError("交割单结算本金必须是 CNY");return {...base,settlementAmount:roundCash(note.settlementPrincipal.amount),settlementFxRate:undefined};}
+  if(note.netCashAmount){
+    if(note.netCashAmount.currency.toUpperCase()!=="CNY")throw new PortfolioExecutionError("交割单净现金额必须是 CNY");
+    if(input.fees>0&&base.feesCurrency!=="CNY")throw new PortfolioExecutionError("使用交割单净现金额时，费用须按交割单列示为 CNY");
+    const principal=input.side==="buy"?note.netCashAmount.amount-input.fees:note.netCashAmount.amount+input.fees;
+    if(principal<=0)throw new PortfolioExecutionError("交割单净现金额无法推导出有效结算本金，请核对费用与方向");
+    return {...base,settlementAmount:roundCash(principal),settlementFxRate:undefined};
+  }
+  if(note.brokerSettlementRate)return {...base,settlementAmount:undefined,settlementFxRate:note.brokerSettlementRate.rate};
+  let marketFx:SettlementMarketFx;try{marketFx=await resolver();}catch(error){throw new PortfolioExecutionError(`现有 HKD/CNY 汇率不可用，无法估算人民币现金：${error instanceof Error?error.message:"请稍后重试"}`);}
+  return {...base,settlementAmount:undefined,settlementFxRate:marketFx.rate,contractNote:{...note,rawFields:{...note.rawFields,__resolvedRateSource:"estimated_market_fx",__resolvedRateProvider:marketFx.source,__resolvedRateAsOf:marketFx.asOf,__resolvedRateFetchedAt:marketFx.fetchedAt,__resolvedRateType:"market_hkd_cny",__resolvedRateStatus:"estimated"}}};
+}
 function portfolioAfterExecution(snapshot: PortfolioSnapshot, decision: DecisionRow, execution: ExecutionInput):{portfolio:PortfolioInput;settlement:ExecutionSettlement} {
   const account = execution.accountKey
     ? snapshot.accounts.find(item => item.account_key === execution.accountKey)
@@ -1171,14 +1258,20 @@ function portfolioAfterExecution(snapshot: PortfolioSnapshot, decision: Decision
   if(quoteCurrency===cashCurrency){
     if(execution.settlementCurrency&&execution.settlementCurrency.toUpperCase()!==cashCurrency)throw new PortfolioExecutionError(`结算币种必须与账户现金币种 ${cashCurrency} 一致`);
     const feesCurrency=(execution.feesCurrency||cashCurrency).toUpperCase();if(execution.fees>0&&feesCurrency!==cashCurrency)throw new PortfolioExecutionError(`费用币种 ${feesCurrency} 与账户现金币种 ${cashCurrency} 不一致`);
-    settlement={quoteCurrency,settlementCurrency:cashCurrency,cashPrincipal:grossAmount,cashFees:execution.fees,settlementFxRate:null,feesCurrency};
+    settlement={quoteCurrency,settlementCurrency:cashCurrency,cashPrincipal:grossAmount,cashFees:execution.fees,settlementFxRate:null,feesCurrency,source:"same_currency",asOf:execution.executedAt,rateType:null,status:"final",audit:null};
   }else{
     if(!execution.settlementCurrency||execution.settlementCurrency.toUpperCase()!==cashCurrency)throw new PortfolioExecutionError(`成交币种 ${quoteCurrency} 与账户现金币种 ${cashCurrency} 不一致；请明确填写结算币种 ${cashCurrency}`);
     if(execution.settlementAmount==null&&execution.settlementFxRate==null)throw new PortfolioExecutionError(`成交币种 ${quoteCurrency} 与账户现金币种 ${cashCurrency} 不一致；请填写券商精确结算金额或结算汇率，系统不会自动使用市场汇率`);
-    const cashPrincipal=execution.settlementAmount??grossAmount*execution.settlementFxRate!;const feesCurrency=(execution.feesCurrency||(execution.fees===0?cashCurrency:"")).toUpperCase();
+    const cashPrincipal=roundCash(execution.settlementAmount??grossAmount*execution.settlementFxRate!);const feesCurrency=(execution.feesCurrency||(execution.fees===0?cashCurrency:"")).toUpperCase();
     if(execution.fees>0&&!feesCurrency)throw new PortfolioExecutionError("跨币种成交有费用时必须明确填写费用币种");
-    let cashFees=0;if(execution.fees>0){if(feesCurrency===cashCurrency)cashFees=execution.fees;else if(feesCurrency===quoteCurrency&&execution.settlementFxRate!=null)cashFees=execution.fees*execution.settlementFxRate;else throw new PortfolioExecutionError(`费用币种 ${feesCurrency} 无法安全换算为账户现金币种 ${cashCurrency}；请用结算币种填写费用，或同时提供结算汇率`);}
-    settlement={quoteCurrency,settlementCurrency:cashCurrency,cashPrincipal,cashFees,settlementFxRate:execution.settlementFxRate??null,feesCurrency:feesCurrency||cashCurrency};
+    let cashFees=0;if(execution.fees>0){if(feesCurrency===cashCurrency)cashFees=execution.fees;else if(feesCurrency===quoteCurrency&&execution.settlementFxRate!=null)cashFees=roundCash(execution.fees*execution.settlementFxRate);else throw new PortfolioExecutionError(`费用币种 ${feesCurrency} 无法安全换算为账户现金币种 ${cashCurrency}；请用结算币种填写费用，或同时提供结算汇率`);}
+    const note=execution.contractNote;const resolved=note?.rawFields||{};
+    const source=note?.settlementPrincipal?"broker_contract_note_principal":note?.netCashAmount?"broker_contract_note_net_cash":note?.brokerSettlementRate?"broker_contract_note_rate":String(resolved.__resolvedRateSource||"explicit_settlement");
+    const asOf=note?.brokerSettlementRate?.asOf||String(resolved.__resolvedRateAsOf||execution.executedAt);
+    const rateType=note?.settlementPrincipal?"exact_principal":note?.netCashAmount?"exact_net_cash":note?.brokerSettlementRate?"broker_settlement_rate":String(resolved.__resolvedRateType||((execution.settlementFxRate!=null)?"explicit_rate":"exact_principal"));
+    const rawStatus=String(resolved.__resolvedRateStatus||"final");const status=(rawStatus==="estimated"?"estimated":rawStatus==="provisional"?"provisional":"final") as "final"|"provisional"|"estimated";
+    const audit=note?{stockConnect:true,broker:note.broker,contractNote:note,calculation:{grossQuoteAmount:grossAmount,rounding:"CNY amounts use decimal half-up to 2 places after applying the recorded rate"}}:null;
+    settlement={quoteCurrency,settlementCurrency:cashCurrency,cashPrincipal,cashFees,settlementFxRate:execution.settlementFxRate??null,feesCurrency:feesCurrency||cashCurrency,source,asOf,rateType,status,audit};
   }
 
   if (execution.side === "buy") {
@@ -1353,6 +1446,16 @@ async function cachedMarketFx(db:AppDatabase,fetcher:()=>Promise<MarketFxPayload
   }
 }
 
+async function settlementMarketFx(db:AppDatabase,fetcher:()=>Promise<MarketFxPayload>,now:Date):Promise<SettlementMarketFx>{
+  const fx=await cachedMarketFx(db,fetcher,now);
+  const quoteTime=new Date(fx.asOf).getTime();
+  if(fx.stale)throw new Error("汇率缓存已超过 7 天且刷新失败");
+  if(!Number.isFinite(quoteTime)||now.getTime()-quoteTime>=FX_CACHE_TTL_MS)throw new Error("汇率报价时间无效或已超过 7 天");
+  const rate=Math.round((fx.ratesPerUsd.CNY/fx.ratesPerUsd.HKD)*100_000_000)/100_000_000;
+  if(!Number.isFinite(rate)||rate<=0)throw new Error("汇率数据无法换算 HKD/CNY");
+  return {rate,source:fx.source,asOf:fx.asOf,fetchedAt:fx.fetchedAt};
+}
+
 function serializeFxCache(row:typeof schema.fxRateCache.$inferSelect,cached:boolean,stale:boolean){return {ratesPerUsd:{USD:row.usdPerUsd,CNY:row.cnyPerUsd,HKD:row.hkdPerUsd},asOf:row.quoteAsOf,source:row.source,fetchedAt:row.fetchedAt,cached,stale};}
 
 export function marketQuoteMatches(input: string, item: Record<string, unknown>) {
@@ -1433,9 +1536,14 @@ async function buildActionQueue(db: AppDatabase, rows: DecisionRow[]) {
   return items.sort((a, b) => Number(b.overdue) - Number(a.overdue) || String(a.dueAt || "9999").localeCompare(String(b.dueAt || "9999")));
 }
 
+export function assertSafeApiPort(port:number,profile=process.env.INVESTRACE_PROFILE){
+  if(profile==="development"&&port===8798)throw new Error("开发环境拒绝占用正式 API 端口 8798");
+}
+
 async function start() {
-  const app = await buildApp({ logger: true, notificationWorker: true, portfolioCloseWorker:true });
   const port = Number(process.env.PORT || 8798);
+  assertSafeApiPort(port);
+  const app = await buildApp({ logger: true, notificationWorker: true, portfolioCloseWorker:true });
   const host = process.env.HOST || "127.0.0.1";
   await app.listen({ port, host });
 }

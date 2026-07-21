@@ -45,4 +45,25 @@ describe("market data providers",()=>{
     expect(await provider.status()).toMatchObject({configured:false,available:false,message:"缺少 MARKET_DATA_URL"});
     expect(fetcher).not.toHaveBeenCalled();
   });
+
+  it("loads multiple quotes through one provider batch request",async()=>{
+    const fetcher=vi.fn(async(input:string|URL)=>{
+      const url=String(input);
+      if(url.endsWith("/v1/capabilities"))return Response.json({capabilities:{quotes:true}});
+      if(url.includes("/v1/quotes?symbols="))return Response.json({count:2,items:[
+        {symbol:"2400.HK",price:43.86,exchange:"XHKG",cached:false,source:"fixture"},
+        {symbol:"BRK-B",price:500,exchange:"NYSE",cached:true,source:"fixture"},
+      ],errors:[{symbol:"MISSING",status:"unavailable",error:"upstream unavailable"}]});
+      return new Response(null,{status:404});
+    });
+    const provider=createHttpMarketDataProvider({baseUrl:"http://provider.test"},fetcher);
+    await provider.status();
+    await expect(provider.quotes?.(["2400.HK","BRK.B","MISSING"])).resolves.toEqual([
+      expect.objectContaining({symbol:"2400.HK",status:"available",price:43.86,priceMode:"realtime"}),
+      expect.objectContaining({symbol:"BRK.B",status:"available",price:500,priceMode:"cached"}),
+      expect.objectContaining({symbol:"MISSING",status:"error",error:"upstream unavailable"}),
+    ]);
+    expect(fetcher.mock.calls.filter(([input])=>String(input).includes("/v1/quotes?symbols=")).length).toBe(1);
+    expect(fetcher.mock.calls.some(([input])=>/\/v1\/quotes\/2400/.test(String(input)))).toBe(false);
+  });
 });

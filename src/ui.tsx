@@ -114,10 +114,12 @@ export function PortfolioPage() {
       <section className="sheet portfolio-sheet"><div className="sheet-head"><div><span>01</span><h2>券商账户</h2></div><div className="sheet-tools"><input ref={imageInput} className="visually-hidden" type="file" accept="image/png,image/jpeg,image/heic,image/heif,image/avif" onChange={event=>chooseImage(event.target.files?.[0])}/>{viewMode==="list"&&<><button className="button-small button-outline" type="button" disabled={imageImport.isPending} onClick={()=>imageInput.current?.click()}>{imageImport.isPending?"正在识别…":"截图导入"}</button><button className="button-small" type="button" onClick={()=>appendAccount({accountKey:clientId(),name:"",cashValue:0,cashCurrency:"CNY",positions:[]})}>＋ 添加券商</button></>}<button className="button-small portfolio-global-view" type="button" onClick={()=>setViewMode(mode=>mode==="chart"?"list":"chart")}>{viewMode==="chart"?"查看明细":"查看饼图"}</button></div></div>{importMessage&&<div className="inline-message portfolio-import-message">{importMessage}</div>}
         <div className={`broker-list ${viewMode==="chart"?"broker-chart-grid":"broker-list-stack"}`}>{accountFields.map((field,index)=><BrokerAccountEditor key={field.id} mode={viewMode} accountIndex={index} control={control} register={register} setValue={setValue} values={values.accounts?.[index]} quotes={quoteMap} fx={fxQuery.data} fxError={Boolean(fxQuery.error)||capabilities.data?.capabilities.fx===false} removeAccount={()=>removeAccount(index)} canRemove={accountFields.length>1}/>)}</div>
         {saveMessage&&<div className="inline-message">{saveMessage}</div>}{mutation.error && <FormError error={mutation.error}/>} {(isDirty||mutation.isPending)&&<div className="actions"><button type="button" className="secondary" disabled={mutation.isPending} onClick={cancelChanges}>取消更改</button><button className="primary" disabled={mutation.isPending}>{mutation.isPending?"正在保存":"保存新快照"}</button></div>}</section>
-    </form><div className={`market-status-corner ${marketUnavailable?"unavailable":""}`} title={capabilities.data?.message||quoteSummary}><i/><span>{quoteQuery.isFetching?"行情刷新中":capabilities.data&&!capabilities.data.capabilities.quotes?"自动行情未启用":quoteQuery.data?`行情 ${quoteSummary} · ${new Date(quoteQuery.data.fetchedAt).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"})}`:capabilities.data?.available===false?"数据提供方离线":"等待数据提供方"}</span></div>
+    </form><CashLedgerPanel accounts={data?.portfolio?.accounts||[]} items={data?.cashLedger||[]} onSaved={()=>client.invalidateQueries({queryKey:["bootstrap"]})}/><div className={`market-status-corner ${marketUnavailable?"unavailable":""}`} title={capabilities.data?.message||quoteSummary}><i/><span>{quoteQuery.isFetching?"行情刷新中":capabilities.data&&!capabilities.data.capabilities.quotes?"自动行情未启用":quoteQuery.data?`行情 ${quoteSummary} · ${new Date(quoteQuery.data.fetchedAt).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"})}`:capabilities.data?.available===false?"数据提供方离线":"等待数据提供方"}</span></div>
     {importOpen&&<PortfolioImagePreview accounts={values.accounts||[]} rows={importRows} warnings={importWarnings} accountIndex={importAccount} setAccountIndex={setImportAccount} setRows={setImportRows} onClose={()=>setImportOpen(false)} onApply={applyImageImport}/>}
   </main>;
 }
+
+function CashLedgerPanel({accounts,items,onSaved}:{accounts:Portfolio["accounts"];items:import("./lib/api").CashLedgerEntry[];onSaved:()=>void}){const [open,setOpen]=useState(false);const {register,handleSubmit,reset}=useForm<Record<string,unknown>>();const mutation=useMutation({mutationFn:api.addCashDeposit,onSuccess:()=>{setOpen(false);reset();onSaved();}});return <section className="sheet cash-ledger-panel"><div className="sheet-head"><div><span>02</span><h2>现金流水</h2></div><button type="button" className="button-small" onClick={()=>setOpen(true)}>＋ 记录入金</button></div><p className="form-note">入金作为不可变流水保存并生成新组合快照。历史流水不会被静默修改；如需纠错，应新增一笔引用原流水的反向流水（当前 UI 暂不提供反向操作）。</p>{items.length?<div className="cash-ledger-list">{items.map(item=><div key={item.id}><span><b>{accounts.find(account=>account.account_key===item.accountKey)?.name||item.accountKey}</b><small>{new Date(item.occurredAt).toLocaleString("zh-CN")} · {item.source}{item.reference?` · ${item.reference}`:""}</small></span><span><b>+{money(item.amount,item.currency)}</b><small>{item.note||"现金入金"}</small></span></div>)}</div>:<p className="muted">尚无现金流水。</p>}{open&&<div className="modal-backdrop" onClick={()=>setOpen(false)}><form className="modal" onClick={event=>event.stopPropagation()} onSubmit={handleSubmit(body=>mutation.mutate({...body,confirmed:true}))}><button type="button" className="modal-close" onClick={()=>setOpen(false)}>×</button><p className="eyebrow">CASH LEDGER</p><h2>记录现金入金</h2><div className="form-grid"><Field label="券商账户" required><select {...register("accountKey")}><option value="">请选择准确账户</option>{accounts.map(account=><option key={account.account_key} value={account.account_key}>{account.name} · {account.cash_currency}</option>)}</select></Field><Field label="入金时间" required><input type="datetime-local" {...register("occurredAt")}/></Field><Field label="金额" required><NumericInput {...register("amount",{setValueAs:optionalNumberFromInput})}/></Field><Field label="币种" required><select {...register("currency")}><option value="">请选择</option><option>CNY</option><option>HKD</option><option>USD</option></select></Field><Field label="参考编号"><input {...register("reference")}/></Field></div><Field label="备注"><textarea rows={3} {...register("note")}/></Field><p className="form-note">保存后只增加所选账户现金，不改变任何持仓或其他账户。币种必须与账户现金币种一致。</p>{mutation.error&&<FormError error={mutation.error as Error}/>}<div className="actions"><button type="button" className="secondary" onClick={()=>setOpen(false)}>取消</button><button className="primary" disabled={mutation.isPending}>确认记录入金</button></div></form></div>}</section>}
 
 function PortfolioImagePreview({accounts,rows,warnings,accountIndex,setAccountIndex,setRows,onClose,onApply}:{accounts:Array<{name:string}>;rows:Array<ImportedHolding&{include:boolean}>;warnings:string[];accountIndex:number;setAccountIndex:(value:number)=>void;setRows:(rows:Array<ImportedHolding&{include:boolean}>)=>void;onClose:()=>void;onApply:()=>void}){
   const update=(index:number,changes:Partial<ImportedHolding&{include:boolean}>)=>setRows(rows.map((row,rowIndex)=>rowIndex===index?{...row,...changes}:row));
@@ -304,33 +306,632 @@ export function DecisionDetailPage() {
     </aside></div>{mode&&<EntryModal mode={mode} decision={d} accounts={portfolioQuery.data?.portfolio?.accounts||[]} onClose={()=>setMode(null)} onSaved={refresh}/>}</main>;
 }
 
-function EntryModal({mode,decision,accounts,onClose,onSaved}:{mode:"execution"|"review";decision:DecisionDetail;accounts:Portfolio["accounts"];onClose:()=>void;onSaved:()=>void}) {
-  const {register,handleSubmit}=useForm<Record<string, unknown>>();
-  const mutation=useMutation<{id:string},Error,Record<string,unknown>>({mutationFn:(body)=>mode==="execution"?api.addExecution(decision.id,body):api.addReview(decision.id,body),onSuccess:onSaved});
-  const isExit=decision.action==="sell"&&Number(decision.executionProgress.completionPercent||0)>=100;
-  return <div className="modal-backdrop" onClick={onClose}><form className="modal" onClick={e=>e.stopPropagation()} onSubmit={handleSubmit(body=>mutation.mutate(body))}><button type="button" className="modal-close" onClick={onClose}>×</button><p className="eyebrow">{mode==="execution"?"ACTUAL EXECUTION":"FOLLOW-UP REVIEW"}</p><h2>{mode==="execution"?"记录实际成交":"追加投资复盘"}</h2>
-    {mode==="execution"?<><AdaptivePrompt text={`保存后会自动更新所选券商的持仓、现金并生成新组合快照。原计划：价格 ${decision.plan_price_min??"—"}–${decision.plan_price_max??"—"}，数量 ${decision.plan_quantity??"—"}，期限 ${decision.execution_deadline??"—"}`}/><div className="form-grid"><Field label="券商账户" required><select defaultValue={accounts.length===1?accounts[0].account_key:""} {...register("accountKey")}><option value="">请选择券商</option>{accounts.map(account=><option key={account.account_key} value={account.account_key}>{account.name}</option>)}</select></Field><Field label="方向"><select defaultValue={["reduce","sell"].includes(decision.action)?"sell":"buy"} {...register("side")}><option value="buy">买入</option><option value="sell">卖出</option></select></Field><Field label="成交时间"><input type="datetime-local" defaultValue={`${today()}T09:30`} {...register("executedAt")}/></Field><Field label="成交价格"><NumericInput {...register("price",{setValueAs:optionalNumberFromInput})}/></Field><Field label="数量"><NumericInput {...register("quantity",{setValueAs:optionalNumberFromInput})}/></Field><Field label="费用"><NumericInput defaultValue={0} {...register("fees",{setValueAs:numberFromInput})}/></Field><Field label="报价币种"><select defaultValue="" {...register("quoteCurrency")}><option value="">按证券代码推断</option><option>CNY</option><option>HKD</option><option>USD</option></select></Field><Field label="结算币种（港股通填 CNY）"><select defaultValue="" {...register("settlementCurrency")}><option value="">同报价币种</option><option>CNY</option><option>HKD</option><option>USD</option></select></Field><Field label="券商精确结算本金"><NumericInput placeholder="不含费用；与结算汇率二选一" {...register("settlementAmount",{setValueAs:optionalNumberFromInput})}/></Field><Field label="结算汇率"><NumericInput placeholder="每 1 报价币种折合多少结算币种" {...register("settlementFxRate",{setValueAs:optionalNumberFromInput})}/></Field><Field label="费用币种"><select defaultValue="" {...register("feesCurrency")}><option value="">零费用或同账户现金币种</option><option>CNY</option><option>HKD</option><option>USD</option></select></Field></div><Field label="执行偏差说明"><textarea rows={4} placeholder="实际执行与计划是否一致？为什么？" {...register("note")}/></Field><p className="form-note">普通成交无需填写结算字段。港股通等跨币种成交必须明确结算币种，并填写券商精确结算本金或结算汇率；系统不会用市场汇率推算券商现金。</p></>:
-    <><div className="form-grid"><Field label="复盘类型"><select defaultValue={isExit?"exit":"periodic"} {...register("reviewType")}><option value="periodic">定期复盘</option><option value="event">事件复盘</option><option value="exit">退出复盘</option></select></Field><Field label="论文状态"><select {...register("thesisStatus")}><option value="stronger">增强</option><option value="unchanged">未变</option><option value="weaker">弱化</option><option value="broken">破裂</option></select></Field><Field label="下一步动作"><select defaultValue={isExit?"exit":"observe"} {...register("nextAction")}><option value="observe">继续观察</option><option value="hold">继续持有</option><option value="add">考虑加仓</option><option value="reduce">考虑减仓</option><option value="exit">退出</option></select></Field><Field label="复盘日期"><input type="date" defaultValue={today()} {...register("reviewedAt")}/></Field><Field label="下次复查（退出复盘可不填）"><input type="date" {...register("nextReviewAt")}/></Field></div><Field label="发生了什么？"><textarea rows={5} {...register("outcome")}/></Field><Field label="学到了什么？"><textarea rows={4} {...register("lessons")}/></Field><h3>分项评分（1–5）</h3><div className="score-grid"><Field label="判断质量"><NumericInput integer min="1" max="5" defaultValue="3" {...register("judgmentScore",{setValueAs:optionalNumberFromInput})}/></Field><Field label="执行质量"><NumericInput integer min="1" max="5" defaultValue="3" {...register("executionScore",{setValueAs:optionalNumberFromInput})}/></Field><Field label="结果质量"><NumericInput integer min="1" max="5" defaultValue="3" {...register("resultScore",{setValueAs:optionalNumberFromInput})}/></Field><Field label="运气影响"><NumericInput integer min="1" max="5" defaultValue="3" {...register("luckScore",{setValueAs:optionalNumberFromInput})}/></Field></div></>}
-    {mutation.error&&<FormError error={mutation.error}/>}<div className="actions"><button type="button" className="secondary" onClick={onClose}>取消</button><button className="primary">保存记录</button></div></form></div>;
+function EntryModal({
+  mode,
+  decision,
+  accounts,
+  onClose,
+  onSaved,
+}: {
+  mode: "execution" | "review";
+  decision: DecisionDetail;
+  accounts: Portfolio["accounts"];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { register, handleSubmit, watch } = useForm<Record<string, unknown>>();
+  const stockConnect = Boolean(watch("stockConnect"));
+  const mutation = useMutation<{ id: string }, Error, Record<string, unknown>>({
+    mutationFn: (body) =>
+      mode === "execution"
+        ? api.addExecution(decision.id, body)
+        : api.addReview(decision.id, body),
+    onSuccess: onSaved,
+  });
+  const isExit =
+    decision.action === "sell" &&
+    Number(decision.executionProgress.completionPercent || 0) >= 100;
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <form
+        className="modal"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={handleSubmit((body) => mutation.mutate(body))}
+      >
+        <button type="button" className="modal-close" onClick={onClose}>
+          ×
+        </button>
+        <p className="eyebrow">
+          {mode === "execution" ? "ACTUAL EXECUTION" : "FOLLOW-UP REVIEW"}
+        </p>
+        <h2>{mode === "execution" ? "记录实际成交" : "追加投资复盘"}</h2>
+        {mode === "execution" ? (
+          <>
+            <AdaptivePrompt
+              text={`保存后会自动更新所选券商的持仓、现金并生成新组合快照。原计划：价格 ${decision.plan_price_min ?? "—"}–${decision.plan_price_max ?? "—"}，数量 ${decision.plan_quantity ?? "—"}，期限 ${decision.execution_deadline ?? "—"}`}
+            />
+            <div className="form-grid">
+              <Field label="券商账户" required>
+                <select
+                  defaultValue={
+                    accounts.length === 1 ? accounts[0].account_key : ""
+                  }
+                  {...register("accountKey")}
+                >
+                  <option value="">请选择券商</option>
+                  {accounts.map((account) => (
+                    <option
+                      key={account.account_key}
+                      value={account.account_key}
+                    >
+                      {account.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="方向">
+                <select
+                  defaultValue={
+                    ["reduce", "sell"].includes(decision.action)
+                      ? "sell"
+                      : "buy"
+                  }
+                  {...register("side")}
+                >
+                  <option value="buy">买入</option>
+                  <option value="sell">卖出</option>
+                </select>
+              </Field>
+              <Field label="成交时间">
+                <input
+                  type="datetime-local"
+                  defaultValue={`${today()}T09:30`}
+                  {...register("executedAt")}
+                />
+              </Field>
+              <Field label="成交价格（交割单原币）">
+                <NumericInput
+                  {...register("price", {
+                    setValueAs: optionalNumberFromInput,
+                  })}
+                />
+              </Field>
+              <Field label="数量">
+                <NumericInput
+                  {...register("quantity", {
+                    setValueAs: optionalNumberFromInput,
+                  })}
+                />
+              </Field>
+              <Field label="交割单费用">
+                <NumericInput
+                  defaultValue={0}
+                  {...register("fees", { setValueAs: numberFromInput })}
+                />
+              </Field>
+              <Field label="费用币种">
+                <select defaultValue="" {...register("feesCurrency")}>
+                  <option value="">按账户现金币种</option>
+                  <option>CNY</option>
+                  <option>HKD</option>
+                  <option>USD</option>
+                </select>
+              </Field>
+            </div>
+            <label className="checkbox-line">
+              <input type="checkbox" {...register("stockConnect")} />
+              这是港股通成交（HKD 报价、CNY 结算）
+            </label>
+            {stockConnect && <div className="form-grid">
+              <Field label="交割单券商"><input placeholder="例如：财信证券" {...register("contractNote.broker")}/></Field>
+              <Field label="人民币结算本金（如有）"><NumericInput placeholder="照抄交割单，不含费用" {...register("contractNote.settlementPrincipal.amount",{setValueAs:optionalNumberFromInput})}/><input type="hidden" value="CNY" {...register("contractNote.settlementPrincipal.currency")}/><input type="hidden" value="人民币结算本金" {...register("contractNote.settlementPrincipal.fieldName")}/></Field>
+              <Field label="人民币净现金额（如有）"><NumericInput placeholder="照抄交割单实际收付金额" {...register("contractNote.netCashAmount.amount",{setValueAs:optionalNumberFromInput})}/><input type="hidden" value="CNY" {...register("contractNote.netCashAmount.currency")}/><input type="hidden" value="人民币净现金额" {...register("contractNote.netCashAmount.fieldName")}/></Field>
+              <Field label="券商结算汇率（交割单有才填）"><NumericInput placeholder="原样抄录；无需自行计算" {...register("contractNote.brokerSettlementRate.rate",{setValueAs:optionalNumberFromInput})}/><input type="hidden" value="券商结算汇率" {...register("contractNote.brokerSettlementRate.fieldName")}/><input type="hidden" value="HKD" {...register("contractNote.brokerSettlementRate.quoteCurrency")}/><input type="hidden" value="CNY" {...register("contractNote.brokerSettlementRate.settlementCurrency")}/></Field>
+            </div>}
+            <details><summary>兼容旧版的显式结算字段</summary><div className="form-grid"><Field label="报价币种"><select defaultValue="" {...register("quoteCurrency")}><option value="">按证券代码推断</option><option>CNY</option><option>HKD</option><option>USD</option></select></Field><Field label="结算币种"><select defaultValue="" {...register("settlementCurrency")}><option value="">按账户现金币种</option><option>CNY</option><option>HKD</option><option>USD</option></select></Field><Field label="显式结算本金"><NumericInput {...register("settlementAmount",{setValueAs:optionalNumberFromInput})}/></Field><Field label="显式结算汇率"><NumericInput {...register("settlementFxRate",{setValueAs:optionalNumberFromInput})}/></Field></div></details>
+            <Field label="执行偏差说明">
+              <textarea
+                rows={4}
+                placeholder="实际执行与计划是否一致？为什么？"
+                {...register("note")}
+              />
+            </Field>
+            <p className="form-note">
+              港股通只需照抄交割单。若没有人民币结算金额或券商汇率，系统会使用现有 HKD/CNY 行情汇率估算人民币现金；该金额会明确标记为估算值，并非券商最终交收金额。汇率不可用或过期时不会保存成交。
+            </p>
+          </>
+        ) : (
+          <>
+            <div className="form-grid">
+              <Field label="复盘类型">
+                <select
+                  defaultValue={isExit ? "exit" : "periodic"}
+                  {...register("reviewType")}
+                >
+                  <option value="periodic">定期复盘</option>
+                  <option value="event">事件复盘</option>
+                  <option value="exit">退出复盘</option>
+                </select>
+              </Field>
+              <Field label="论文状态">
+                <select {...register("thesisStatus")}>
+                  <option value="stronger">增强</option>
+                  <option value="unchanged">未变</option>
+                  <option value="weaker">弱化</option>
+                  <option value="broken">破裂</option>
+                </select>
+              </Field>
+              <Field label="下一步动作">
+                <select
+                  defaultValue={isExit ? "exit" : "observe"}
+                  {...register("nextAction")}
+                >
+                  <option value="observe">继续观察</option>
+                  <option value="hold">继续持有</option>
+                  <option value="add">考虑加仓</option>
+                  <option value="reduce">考虑减仓</option>
+                  <option value="exit">退出</option>
+                </select>
+              </Field>
+              <Field label="复盘日期">
+                <input
+                  type="date"
+                  defaultValue={today()}
+                  {...register("reviewedAt")}
+                />
+              </Field>
+              <Field label="下次复查（退出复盘可不填）">
+                <input type="date" {...register("nextReviewAt")} />
+              </Field>
+            </div>
+            <Field label="发生了什么？">
+              <textarea rows={5} {...register("outcome")} />
+            </Field>
+            <Field label="学到了什么？">
+              <textarea rows={4} {...register("lessons")} />
+            </Field>
+            <h3>分项评分（1–5）</h3>
+            <div className="score-grid">
+              <Field label="判断质量">
+                <NumericInput
+                  integer
+                  min="1"
+                  max="5"
+                  defaultValue="3"
+                  {...register("judgmentScore", {
+                    setValueAs: optionalNumberFromInput,
+                  })}
+                />
+              </Field>
+              <Field label="执行质量">
+                <NumericInput
+                  integer
+                  min="1"
+                  max="5"
+                  defaultValue="3"
+                  {...register("executionScore", {
+                    setValueAs: optionalNumberFromInput,
+                  })}
+                />
+              </Field>
+              <Field label="结果质量">
+                <NumericInput
+                  integer
+                  min="1"
+                  max="5"
+                  defaultValue="3"
+                  {...register("resultScore", {
+                    setValueAs: optionalNumberFromInput,
+                  })}
+                />
+              </Field>
+              <Field label="运气影响">
+                <NumericInput
+                  integer
+                  min="1"
+                  max="5"
+                  defaultValue="3"
+                  {...register("luckScore", {
+                    setValueAs: optionalNumberFromInput,
+                  })}
+                />
+              </Field>
+            </div>
+          </>
+        )}
+        {mutation.error && <FormError error={mutation.error} />}
+        <div className="actions">
+          <button type="button" className="secondary" onClick={onClose}>
+            取消
+          </button>
+          <button className="primary">保存记录</button>
+        </div>
+      </form>
+    </div>
+  );
 }
 
-function DecisionMaintenance({decision,onSaved}:{decision:DecisionDetail;onSaved:()=>void}) {
-  const [mode,setMode]=useState<"void"|"correction"|null>(null); const [target,setTarget]=useState("");
-  const {register,handleSubmit,reset}=useForm<Record<string,unknown>>();
-  const mutation=useMutation({mutationFn:async(body:Record<string,unknown>)=>{if(mode==="void")return api.voidDecision(decision.id,String(body.reason||""));const [recordType,recordId]=target.split(":");const correctedData=recordType==="execution"?{executed_at:body.correctedAt,price:body.price,quantity:body.quantity,fees:body.fees,note:body.summary}:{reviewed_at:body.correctedAt,outcome:body.summary,lessons:body.lessons,next_review_at:body.nextReviewAt};return api.addCorrection(decision.id,{recordType,recordId,reason:body.reason,correctedData});},onSuccess:()=>{setMode(null);reset();onSaved();}});
-  const records=[...decision.executions.map(item=>({value:`execution:${item.id}`,label:`成交 ${String(item.executed_at).slice(0,10)} · ${item.quantity}@${item.price}`})),...decision.reviews.map(item=>({value:`review:${item.id}`,label:`复盘 ${item.reviewed_at} · ${item.outcome}`}))]; const targetType=target.split(":")[0];
-  return <><div className="maintenance-actions">{records.length>0&&<button className="text-link" onClick={()=>setMode("correction")}>更正事实</button>}{decision.status==="finalized"&&<button className="text-link danger" onClick={()=>setMode("void")}>作废决策</button>}</div>{mode&&<div className="modal-backdrop" onClick={()=>setMode(null)}><form className="modal" onClick={e=>e.stopPropagation()} onSubmit={handleSubmit(body=>mutation.mutate(body))}><button type="button" className="modal-close" onClick={()=>setMode(null)}>×</button><p className="eyebrow">AUDIT TRAIL</p><h2>{mode==="void"?"作废正式决策":"追加事实更正"}</h2>{mode==="correction"&&<><Field label="需要更正的记录" required><select value={target} onChange={e=>setTarget(e.target.value)}><option value="">请选择</option>{records.map(item=><option value={item.value} key={item.value}>{item.label}</option>)}</select></Field>{target&&<><Field label="更正后的日期/时间"><input {...register("correctedAt")}/></Field>{targetType==="execution"?<div className="form-grid"><Field label="正确价格"><NumericInput {...register("price",{setValueAs:optionalNumberFromInput})}/></Field><Field label="正确数量"><NumericInput {...register("quantity",{setValueAs:optionalNumberFromInput})}/></Field><Field label="正确费用"><NumericInput {...register("fees",{setValueAs:optionalNumberFromInput})}/></Field></div>:<><Field label="正确的事实结论"><textarea rows={4} {...register("summary")}/></Field><Field label="正确的经验"><textarea rows={3} {...register("lessons")}/></Field><Field label="正确的下次复查日期"><input type="date" {...register("nextReviewAt")}/></Field></>}</>}</>}<Field label={mode==="void"?"作废原因":"更正原因"} required><textarea rows={4} {...register("reason")}/></Field>{mutation.error&&<FormError error={mutation.error as Error}/>}<div className="actions"><button type="button" className="secondary" onClick={()=>setMode(null)}>取消</button><button className="primary" disabled={mode==="correction"&&!target}>{mode==="void"?"确认作废":"保存更正"}</button></div></form></div>}</>;
+function DecisionMaintenance({
+  decision,
+  onSaved,
+}: {
+  decision: DecisionDetail;
+  onSaved: () => void;
+}) {
+  const [mode, setMode] = useState<"void" | "correction" | null>(null);
+  const [target, setTarget] = useState("");
+  const { register, handleSubmit, reset } = useForm<Record<string, unknown>>();
+  const mutation = useMutation({
+    mutationFn: async (body: Record<string, unknown>) => {
+      if (mode === "void")
+        return api.voidDecision(decision.id, String(body.reason || ""));
+      const [recordType, recordId] = target.split(":");
+      const correctedData =
+        recordType === "execution"
+          ? {
+              executed_at: body.correctedAt,
+              price: body.price,
+              quantity: body.quantity,
+              fees: body.fees,
+              note: body.summary,
+            }
+          : {
+              reviewed_at: body.correctedAt,
+              outcome: body.summary,
+              lessons: body.lessons,
+              next_review_at: body.nextReviewAt,
+            };
+      return api.addCorrection(decision.id, {
+        recordType,
+        recordId,
+        reason: body.reason,
+        correctedData,
+      });
+    },
+    onSuccess: () => {
+      setMode(null);
+      reset();
+      onSaved();
+    },
+  });
+  const records = [
+    ...decision.executions.map((item) => ({
+      value: `execution:${item.id}`,
+      label: `成交 ${String(item.executed_at).slice(0, 10)} · ${item.quantity}@${item.price}`,
+    })),
+    ...decision.reviews.map((item) => ({
+      value: `review:${item.id}`,
+      label: `复盘 ${item.reviewed_at} · ${item.outcome}`,
+    })),
+  ];
+  const targetType = target.split(":")[0];
+  return (
+    <>
+      <div className="maintenance-actions">
+        {records.length > 0 && (
+          <button className="text-link" onClick={() => setMode("correction")}>
+            更正事实
+          </button>
+        )}
+        {decision.status === "finalized" && (
+          <button className="text-link danger" onClick={() => setMode("void")}>
+            作废决策
+          </button>
+        )}
+      </div>
+      {mode && (
+        <div className="modal-backdrop" onClick={() => setMode(null)}>
+          <form
+            className="modal"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSubmit((body) => mutation.mutate(body))}
+          >
+            <button
+              type="button"
+              className="modal-close"
+              onClick={() => setMode(null)}
+            >
+              ×
+            </button>
+            <p className="eyebrow">AUDIT TRAIL</p>
+            <h2>{mode === "void" ? "作废正式决策" : "追加事实更正"}</h2>
+            {mode === "correction" && (
+              <>
+                <Field label="需要更正的记录" required>
+                  <select
+                    value={target}
+                    onChange={(e) => setTarget(e.target.value)}
+                  >
+                    <option value="">请选择</option>
+                    {records.map((item) => (
+                      <option value={item.value} key={item.value}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                {target && (
+                  <>
+                    <Field label="更正后的日期/时间">
+                      <input {...register("correctedAt")} />
+                    </Field>
+                    {targetType === "execution" ? (
+                      <div className="form-grid">
+                        <Field label="正确价格">
+                          <NumericInput
+                            {...register("price", {
+                              setValueAs: optionalNumberFromInput,
+                            })}
+                          />
+                        </Field>
+                        <Field label="正确数量">
+                          <NumericInput
+                            {...register("quantity", {
+                              setValueAs: optionalNumberFromInput,
+                            })}
+                          />
+                        </Field>
+                        <Field label="正确费用">
+                          <NumericInput
+                            {...register("fees", {
+                              setValueAs: optionalNumberFromInput,
+                            })}
+                          />
+                        </Field>
+                      </div>
+                    ) : (
+                      <>
+                        <Field label="正确的事实结论">
+                          <textarea rows={4} {...register("summary")} />
+                        </Field>
+                        <Field label="正确的经验">
+                          <textarea rows={3} {...register("lessons")} />
+                        </Field>
+                        <Field label="正确的下次复查日期">
+                          <input type="date" {...register("nextReviewAt")} />
+                        </Field>
+                      </>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+            <Field label={mode === "void" ? "作废原因" : "更正原因"} required>
+              <textarea rows={4} {...register("reason")} />
+            </Field>
+            {mutation.error && <FormError error={mutation.error as Error} />}
+            <div className="actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setMode(null)}
+              >
+                取消
+              </button>
+              <button
+                className="primary"
+                disabled={mode === "correction" && !target}
+              >
+                {mode === "void" ? "确认作废" : "保存更正"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </>
+  );
 }
 
-function CountSummary({items,className=""}:{items:Array<{label:string;value:number;href?:string;active?:boolean}>;className?:string}){return <section className={`count-summary ${className}`} aria-label={items.map(item=>`${item.label} ${item.value}`).join("，")}><div className="count-summary-labels">{items.map((item,index)=><span className={item.active?"active":""} key={item.label}>{index>0&&<i>/</i>}{item.href?<NextLink href={item.href}>{item.label}</NextLink>:item.label}</span>)}</div><div className="count-summary-values">{items.map((item,index)=><strong className={item.active?"active":""} key={item.label}>{index>0&&<i>/</i>}{item.href?<NextLink href={item.href} aria-label={`${item.label} ${item.value}`}>{item.value}</NextLink>:item.value}</strong>)}</div></section>}
-function PanelHead({title,meta,action}:{title:string;meta:string;action?:React.ReactNode}){return <div className="panel-head"><div><h2>{title}</h2><p>{meta}</p></div>{action}</div>}
-function DecisionList({decisions}:{decisions:Decision[]}){return <div className="decision-list">{decisions.map(d=><Link to={d.status==="draft"?"/decisions/$decisionId/edit":"/decisions/$decisionId"} params={{decisionId:d.id}} key={d.id}><span className={`decision-state ${d.status}`}>{d.status==="finalized"?"已固化":d.status==="voided"?"已作废":"草稿"}</span><div><b>{d.company}</b><small>{d.decision_date} · {actionLabel[d.action]} · 目标 {d.target_weight==null?"—":percent(d.target_weight)}</small></div><div className="counts">{Number(d.execution_count||0)>0&&<span>{d.execution_count} 成交</span>}{Number(d.review_count||0)>0&&<span>{d.review_count} 复盘</span>}</div><i>→</i></Link>)}</div>}
+function CountSummary({
+  items,
+  className = "",
+}: {
+  items: Array<{
+    label: string;
+    value: number;
+    href?: string;
+    active?: boolean;
+  }>;
+  className?: string;
+}) {
+  return (
+    <section
+      className={`count-summary ${className}`}
+      aria-label={items.map((item) => `${item.label} ${item.value}`).join("，")}
+    >
+      <div className="count-summary-labels">
+        {items.map((item, index) => (
+          <span className={item.active ? "active" : ""} key={item.label}>
+            {index > 0 && <i>/</i>}
+            {item.href ? (
+              <NextLink href={item.href}>{item.label}</NextLink>
+            ) : (
+              item.label
+            )}
+          </span>
+        ))}
+      </div>
+      <div className="count-summary-values">
+        {items.map((item, index) => (
+          <strong className={item.active ? "active" : ""} key={item.label}>
+            {index > 0 && <i>/</i>}
+            {item.href ? (
+              <NextLink
+                href={item.href}
+                aria-label={`${item.label} ${item.value}`}
+              >
+                {item.value}
+              </NextLink>
+            ) : (
+              item.value
+            )}
+          </strong>
+        ))}
+      </div>
+    </section>
+  );
+}
+function PanelHead({
+  title,
+  meta,
+  action,
+}: {
+  title: string;
+  meta: string;
+  action?: React.ReactNode;
+}) {
+  return (
+    <div className="panel-head">
+      <div>
+        <h2>{title}</h2>
+        <p>{meta}</p>
+      </div>
+      {action}
+    </div>
+  );
+}
+function DecisionList({ decisions }: { decisions: Decision[] }) {
+  return (
+    <div className="decision-list">
+      {decisions.map((d) => (
+        <Link
+          to={
+            d.status === "draft"
+              ? "/decisions/$decisionId/edit"
+              : "/decisions/$decisionId"
+          }
+          params={{ decisionId: d.id }}
+          key={d.id}
+        >
+          <span className={`decision-state ${d.status}`}>
+            {d.status === "finalized"
+              ? "已固化"
+              : d.status === "voided"
+                ? "已作废"
+                : "草稿"}
+          </span>
+          <div>
+            <b>{d.company}</b>
+            <small>
+              {d.decision_date} · {actionLabel[d.action]} · 目标{" "}
+              {d.target_weight == null ? "—" : percent(d.target_weight)}
+            </small>
+          </div>
+          <div className="counts">
+            {Number(d.execution_count || 0) > 0 && (
+              <span>{d.execution_count} 成交</span>
+            )}
+            {Number(d.review_count || 0) > 0 && (
+              <span>{d.review_count} 复盘</span>
+            )}
+          </div>
+          <i>→</i>
+        </Link>
+      ))}
+    </div>
+  );
+}
 
-function InvestmentCaseList({investmentCases,decisions}:{investmentCases:InvestmentCase[];decisions:Decision[]}){return <div className="case-record-list">{investmentCases.map(investmentCase=><InvestmentCaseTimeline key={investmentCase.id} currentId="" investmentCase={investmentCase} decisions={orderCaseDecisions(decisions.filter(decision=>decision.case_id===investmentCase.id))} variant="list"/>)}</div>}
+function InvestmentCaseList({
+  investmentCases,
+  decisions,
+}: {
+  investmentCases: InvestmentCase[];
+  decisions: Decision[];
+}) {
+  return (
+    <div className="case-record-list">
+      {investmentCases.map((investmentCase) => (
+        <InvestmentCaseTimeline
+          key={investmentCase.id}
+          currentId=""
+          investmentCase={investmentCase}
+          decisions={orderCaseDecisions(
+            decisions.filter(
+              (decision) => decision.case_id === investmentCase.id,
+            ),
+          )}
+          variant="list"
+        />
+      ))}
+    </div>
+  );
+}
 
-function orderCaseDecisions(decisions:Decision[]){return [...decisions].sort((left,right)=>left.decision_date.localeCompare(right.decision_date)||String(left.created_at||left.updated_at).localeCompare(String(right.created_at||right.updated_at)));}
+function orderCaseDecisions(decisions: Decision[]) {
+  return [...decisions].sort(
+    (left, right) =>
+      left.decision_date.localeCompare(right.decision_date) ||
+      String(left.created_at || left.updated_at).localeCompare(
+        String(right.created_at || right.updated_at),
+      ),
+  );
+}
 
-function CaseDecisionRow({decision,index,total}:{decision:Decision;index:number;total:number}){const summary=decision.relation_type==="initial"?decision.answers.thesis:decision.answers.whatChanged||decision.answers.thesis;return <Link className={`case-decision-row ${decision.status}`} to={decision.status==="draft"?"/decisions/$decisionId/edit":"/decisions/$decisionId"} params={{decisionId:decision.id}}><div className="case-sequence"><i>{index+1}</i>{index<total-1&&<span/>}</div><div className="case-decision-content"><header><div><span>{relationLabel[decision.relation_type]||relationLabel.initial}</span><b>{actionLabel[decision.action]}</b></div><em className={`decision-state ${decision.status}`}>{decision.status==="finalized"?"已固化":decision.status==="voided"?"已作废":"草稿"}</em></header><h3>{decision.decision_date} 的决策</h3><p>{summary||"未填写决策变化摘要"}</p><footer><span>目标仓位 {decision.target_weight==null?"—":percent(decision.target_weight)}</span>{Number(decision.execution_count||0)>0&&<span>{decision.execution_count} 笔成交</span>}{Number(decision.review_count||0)>0&&<span>{decision.review_count} 次复盘</span>}</footer></div><strong>→</strong></Link>}
+function CaseDecisionRow({
+  decision,
+  index,
+  total,
+}: {
+  decision: Decision;
+  index: number;
+  total: number;
+}) {
+  const summary =
+    decision.relation_type === "initial"
+      ? decision.answers.thesis
+      : decision.answers.whatChanged || decision.answers.thesis;
+  return (
+    <Link
+      className={`case-decision-row ${decision.status}`}
+      to={
+        decision.status === "draft"
+          ? "/decisions/$decisionId/edit"
+          : "/decisions/$decisionId"
+      }
+      params={{ decisionId: decision.id }}
+    >
+      <div className="case-sequence">
+        <i>{index + 1}</i>
+        {index < total - 1 && <span />}
+      </div>
+      <div className="case-decision-content">
+        <header>
+          <div>
+            <span>
+              {relationLabel[decision.relation_type] || relationLabel.initial}
+            </span>
+            <b>{actionLabel[decision.action]}</b>
+          </div>
+          <em className={`decision-state ${decision.status}`}>
+            {decision.status === "finalized"
+              ? "已固化"
+              : decision.status === "voided"
+                ? "已作废"
+                : "草稿"}
+          </em>
+        </header>
+        <h3>{decision.decision_date} 的决策</h3>
+        <p>{summary || "未填写决策变化摘要"}</p>
+        <footer>
+          <span>
+            目标仓位{" "}
+            {decision.target_weight == null
+              ? "—"
+              : percent(decision.target_weight)}
+          </span>
+          {Number(decision.execution_count || 0) > 0 && (
+            <span>{decision.execution_count} 笔成交</span>
+          )}
+          {Number(decision.review_count || 0) > 0 && (
+            <span>{decision.review_count} 次复盘</span>
+          )}
+        </footer>
+      </div>
+      <strong>→</strong>
+    </Link>
+  );
+}
 function Empty({title,text,link,linkText}:{title:string;text:string;link?:string;linkText?:string}){return <div className="empty"><div>○</div><h3>{title}</h3><p>{text}</p>{link&&linkText&&<Link to={link}>{linkText} →</Link>}</div>}
 function PageTitle({eyebrow,title,text}:{eyebrow:string;title:string;text:string}){return <div className="page-title"><p className="eyebrow">{eyebrow}</p><h1>{title}</h1><span>{text}</span></div>}
 function SectionTitle({index,title}:{index:string;title:string}){return <div className="section-title"><span>{index}</span><h2>{title}</h2></div>}

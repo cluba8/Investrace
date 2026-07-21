@@ -7,6 +7,7 @@ export type MarketCapabilities={provider:string;mode:"disabled"|"http";protocolV
 export type BrokerAccount = { id:string;account_key:string;name:string;cash_value:number;cash_currency:string;positions:Position[] };
 export type Portfolio = { id: string; total_value: number; cash_value: number; currency: string; source: string; created_at: string; quotes_updated_at?:string|null;totals_by_currency:Record<string,number>;accounts:BrokerAccount[];positions: Position[] };
 export type PortfolioHistoryItem={id:string;createdAt:string;source:string;totalsByCurrency:Record<string,number>};
+export type CashLedgerEntry={id:string;accountKey:string;type:"deposit"|"reversal";amount:number;currency:string;occurredAt:string;note:string;reference:string|null;source:string;reversalOfId:string|null;portfolioBeforeSnapshotId:string;portfolioSnapshotId:string;auditRequestId:string;createdAt:string};
 export type Decision = {
   id: string; status: "draft" | "finalized" | "voided"; company: string; symbol: string; action: "buy" | "add" | "reduce" | "sell" | "hold"; decision_date: string;
   case_id:string|null;prior_decision_id:string|null;relation_type:DecisionRelation;
@@ -31,7 +32,7 @@ export type NotificationRule={id:string;decisionId:string|null;company:string|nu
 export type ActionItem = { id:string;decisionId:string;company:string;type:"draft"|"execution"|"review"|"exit_review";dueAt:string|null;overdue:boolean;progress?:number };
 export type ImportedHolding={name:string;symbol:string;quantity:number|null;costPrice:number|null;price:number;currency:string;marketValue:number|null;confidence:number;rawText:string};
 export type PortfolioImageImport={positions:ImportedHolding[];warnings:string[];rawText:string;localOnly:boolean};
-export type Bootstrap = { portfolio: Portfolio | null; decisions: Decision[]; investmentCases:InvestmentCase[];actionQueue: ActionItem[] };
+export type Bootstrap = { portfolio: Portfolio | null; decisions: Decision[]; investmentCases:InvestmentCase[];cashLedger:CashLedgerEntry[];actionQueue: ActionItem[] };
 export type DecisionDetail = Decision & { portfolioSummary: string; portfolioSnapshot:Portfolio|null;executions: Array<Record<string, string | number | boolean>>; reviews: Array<Record<string, string | number | boolean | null>>; corrections:Array<Record<string,unknown>>;investmentCase:InvestmentCase|null;caseDecisions:Decision[];executionProgress:{executedQuantity:number;plannedQuantity:number|null;remainingQuantity:number|null;completionPercent:number|null;averagePrice:number|null;priceDeviationPercent:number|null} };
 
 const API_BASE_URL = String(process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "");
@@ -63,6 +64,8 @@ export const api = {
   },
   savePortfolio: (body: unknown) => request<Portfolio>("/api/portfolio/snapshots", { method: "POST", body: JSON.stringify(body) }),
   portfolioHistory:()=>request<{items:PortfolioHistoryItem[]}>("/api/portfolio/history"),
+  cashLedger:(accountKey?:string)=>request<{items:CashLedgerEntry[]}>(`/api/cash-ledger${accountKey?`?accountKey=${encodeURIComponent(accountKey)}`:""}`),
+  addCashDeposit:(body:unknown)=>request<Record<string,unknown>>("/api/cash-ledger/deposits",{method:"POST",body:JSON.stringify(body)}),
   createDecision: (body: unknown) => request<{id:string;status:string}>("/api/decisions", { method: "POST", body: JSON.stringify(body) }),
   updateDecision: (id: string, body: unknown) => request<{id:string;status:string}>(`/api/decisions/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   finalizeDecision: (id: string) => request<{id:string;status:string;markdown:string}>(`/api/decisions/${id}/finalize`, { method: "POST" }),

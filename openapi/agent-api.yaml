@@ -114,6 +114,23 @@ paths:
                   notificationCapability: { $ref: "#/components/schemas/NotificationCapability" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/RemoteDisabled" }
+  /api/agent/v1/cash-ledger/deposits:
+    post:
+      operationId: recordCashDeposit
+      summary: Idempotently append an immutable broker-account cash deposit
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentCashDepositInput" }
+      responses:
+        "201": { description: Deposit recorded and portfolio snapshot created }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/RemoteDisabled" }
+        "409": { $ref: "#/components/responses/Conflict" }
   /api/agent/v1/decisions/validate:
     post:
       operationId: validateInvestmentDecision
@@ -244,6 +261,26 @@ components:
       description: Non-secret client label retained in the audit record.
       schema: { type: string, maxLength: 100 }
   schemas:
+    CashDepositInput:
+      type: object
+      required: [accountKey, occurredAt, amount, currency]
+      properties:
+        accountKey: { type: string, minLength: 1, description: Exact account key returned by context; never inferred }
+        occurredAt: { type: string, format: date-time }
+        amount: { type: number, exclusiveMinimum: 0 }
+        currency: { type: string, minLength: 1, description: Must exactly match the selected account cash currency; no implicit FX }
+        note: { type: string, default: "" }
+        reference: { type: string, minLength: 1 }
+    AgentCashDepositInput:
+      type: object
+      required: [idempotencyKey, confirmation, deposit]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [cashDeposit]
+          properties: { cashDeposit: { const: true } }
+        deposit: { $ref: "#/components/schemas/CashDepositInput" }
     DecisionInput:
       type: object
       required: [company, symbol, action, decisionDate, answers]
@@ -406,7 +443,41 @@ components:
         settlementAmount: { type: number, exclusiveMinimum: 0, description: Exact broker settlement principal in settlementCurrency, excluding fees; mutually exclusive with settlementFxRate }
         settlementFxRate: { type: number, exclusiveMinimum: 0, description: Settlement-currency units per one quote-currency unit; mutually exclusive with settlementAmount }
         feesCurrency: { type: string, description: Currency in which fees is denominated; required for non-zero cross-currency fees unless unambiguously the settlement currency }
+        stockConnect: { type: boolean, default: false, description: Enables HKD-quoted/CNY-settled Stock Connect contract-note processing }
+        contractNote:
+          $ref: "#/components/schemas/StockConnectContractNote"
         note: { type: string, default: "" }
+    StockConnectContractNote:
+      type: object
+      required: [broker, channel]
+      description: Raw broker contract-note fields. Callers copy values; Investrace derives settlement and never substitutes a generic market spot rate.
+      properties:
+        broker: { type: string, minLength: 1, example: 财信证券 }
+        channel: { type: string, enum: [stock_connect], default: stock_connect }
+        settlementPrincipal: { $ref: "#/components/schemas/ContractNoteMoney" }
+        netCashAmount: { $ref: "#/components/schemas/ContractNoteMoney" }
+        brokerSettlementRate:
+          type: object
+          required: [fieldName, rate]
+          properties:
+            fieldName: { type: string, description: Original contract-note column label }
+            rate: { type: number, exclusiveMinimum: 0, description: Broker-reported HKD-to-CNY settlement rate copied verbatim; never caller-derived }
+            quoteCurrency: { type: string, default: HKD }
+            settlementCurrency: { type: string, default: CNY }
+            asOf: { type: string }
+        rawFields: { type: object, additionalProperties: true, description: Other verbatim scalar contract-note fields retained for audit }
+      oneOf:
+        - required: [settlementPrincipal]
+        - required: [netCashAmount]
+        - required: [brokerSettlementRate]
+        - description: No exact settlement field. Investrace uses its existing fresh HKD/CNY market-FX provider/cache, persists the provider and quote time, and marks the CNY cash amount estimated_market_fx rather than final broker settlement.
+    ContractNoteMoney:
+      type: object
+      required: [fieldName, amount, currency]
+      properties:
+        fieldName: { type: string, description: Original contract-note column label }
+        amount: { type: number, exclusiveMinimum: 0 }
+        currency: { type: string }
     DraftCleanupCommit:
       type: object
       required: [idempotencyKey, confirmation, draftIds]

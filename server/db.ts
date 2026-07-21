@@ -10,7 +10,15 @@ export type AppDatabase = BetterSQLite3Database<typeof schema>;
 
 const defaultDatabasePath=existsSync("data/investment-journal.sqlite")&&!existsSync("data/investrace.sqlite")?"data/investment-journal.sqlite":"data/investrace.sqlite";
 
+export function assertSafeDatabaseForProfile(filename:string,profile=process.env.INVESTRACE_PROFILE){
+  if(profile!=="development"||filename===":memory:")return;
+  const resolved=resolve(filename);
+  const productionPaths=[resolve("data/investrace.sqlite"),resolve("data/investment-journal.sqlite")];
+  if(productionPaths.includes(resolved))throw new Error(`开发环境拒绝连接正式数据库：${resolved}`);
+}
+
 export function openDatabase(filename = process.env.DATABASE_PATH || defaultDatabasePath) {
+  assertSafeDatabaseForProfile(filename);
   const resolved = filename === ":memory:" ? filename : resolve(filename);
   if (resolved !== ":memory:") mkdirSync(dirname(resolved), { recursive: true });
 

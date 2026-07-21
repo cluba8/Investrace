@@ -326,6 +326,22 @@ npm run start:lan
 
 所有配置项及默认值见 [`.env.example`](.env.example)。
 
+### 开发版与正式版隔离
+
+`npm run dev` 默认启动一套完全独立的开发环境，不会占用正式服务端口或连接正式数据库：
+
+| 资源 | 开发版 | 正式版 |
+| --- | --- | --- |
+| Web | `127.0.0.1:4175` | `127.0.0.1:4174` |
+| API | `127.0.0.1:8799` | `127.0.0.1:8798` |
+| SQLite | `data-development/investrace.sqlite` | `data/investrace.sqlite`（或现有 `.env.local` 配置） |
+| Next 构建目录 | `.next-development` | `.next-production` |
+| 本地配置 | `.env.development.local` | `.env.local` |
+
+开发版和正式版可以同时运行。开发启动命令会强制覆盖隔离所需的端口、数据库和构建目录；`.env.development.local` 只用于填写开发环境的可选 Provider 与凭据。API 还会在启动时拒绝开发模式连接已知正式数据库或占用正式 API 端口，避免配置失误污染正式数据。
+
+可从 [`.env.development.example`](.env.development.example) 复制开发配置模板。不要把正式数据库路径写入开发配置。
+
 ### PWA 实时通知
 
 通知页可以为当前设备开启标准 Web Push。Mac 浏览器可以直接授权；iPhone/iPad 需要先把网站添加到主屏幕，再从 Web App 内点击“开启本设备实时通知”。本地模式可在通知页生成 VAPID 密钥并安全写入 `.env.local`；云端部署应通过 `WEB_PUSH_VAPID_PUBLIC_KEY`、`WEB_PUSH_VAPID_PRIVATE_KEY` 和 `WEB_PUSH_VAPID_SUBJECT` 注入密钥。提醒触发时会同时尝试所有有效 Push 订阅和已启用邮件，并分别保留投递记录。

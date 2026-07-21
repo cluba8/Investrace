@@ -38,7 +38,11 @@
     "server",
     "packages",
     "vite.server.config.ts",
-    ".next/dev/types/**/*.ts"
+    ".next/dev/types/**/*.ts",
+    ".next-production/types/**/*.ts",
+    ".next-production/dev/types/**/*.ts",
+    ".next-development/types/**/*.ts",
+    ".next-development/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

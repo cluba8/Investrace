@@ -7,6 +7,7 @@ const allowedDevOrigins=[
   ...String(process.env.ALLOWED_DEV_ORIGINS||"").split(",").map(origin=>origin.trim()).filter(Boolean),
 ];
 const nextConfig:NextConfig={
+  distDir:process.env.NEXT_DIST_DIR||".next-production",
   allowedDevOrigins,
   async rewrites(){return [{source:"/api/:path*",destination:`${apiOrigin}/api/:path*`}];},
   async headers(){return [{source:"/:path*",headers:[

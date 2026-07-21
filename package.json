@@ -19,18 +19,18 @@
   },
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n web,api -c green,blue \"next dev --hostname 127.0.0.1 --port 4174\" \"node --env-file-if-exists=.env.local --watch --watch-preserve-output --import tsx server/index.ts\"",
-    "dev:lan": "concurrently -k -n web,api -c green,blue \"next dev --hostname 0.0.0.0 --port 4174\" \"HOST=0.0.0.0 node --env-file-if-exists=.env.local --watch --watch-preserve-output --import tsx server/index.ts\"",
-    "build": "npm run typecheck && next build && vite build --config vite.server.config.ts",
+    "dev": "INVESTRACE_PROFILE=development DATABASE_PATH=data-development/investrace.sqlite PORT=8799 API_ORIGIN=http://127.0.0.1:8799 APP_ORIGIN=http://127.0.0.1:4175 AGENT_PAIRING_UI_ORIGIN=http://127.0.0.1:4175 NEXT_DIST_DIR=.next-development concurrently -k -n web,api -c green,blue \"next dev --hostname 127.0.0.1 --port 4175\" \"node --env-file-if-exists=.env.development.local --env-file-if-exists=.env.local --watch --watch-preserve-output --import tsx server/index.ts\"",
+    "dev:lan": "INVESTRACE_PROFILE=development DATABASE_PATH=data-development/investrace.sqlite PORT=8799 API_ORIGIN=http://127.0.0.1:8799 APP_ORIGIN=http://127.0.0.1:4175 AGENT_PAIRING_UI_ORIGIN=http://127.0.0.1:4175 NEXT_DIST_DIR=.next-development concurrently -k -n web,api -c green,blue \"next dev --hostname 0.0.0.0 --port 4175\" \"HOST=0.0.0.0 node --env-file-if-exists=.env.development.local --env-file-if-exists=.env.local --watch --watch-preserve-output --import tsx server/index.ts\"",
+    "build": "npm run typecheck && INVESTRACE_PROFILE=production NEXT_DIST_DIR=.next-production next build && vite build --config vite.server.config.ts",
     "lint": "eslint . --quiet",
     "licenses": "node scripts/generate-third-party-notices.mjs",
-    "start": "concurrently -k -n web,api -c green,blue \"next start --hostname 127.0.0.1 --port 4174\" \"HOST=127.0.0.1 NODE_ENV=production node --env-file-if-exists=.env.local dist/server/index.js\"",
-    "start:lan": "concurrently -k -n web,api -c green,blue \"next start --hostname 0.0.0.0 --port 4174\" \"HOST=0.0.0.0 NODE_ENV=production node --env-file-if-exists=.env.local dist/server/index.js\"",
+    "start": "INVESTRACE_PROFILE=production NEXT_DIST_DIR=.next-production concurrently -k -n web,api -c green,blue \"next start --hostname 127.0.0.1 --port 4174\" \"HOST=127.0.0.1 NODE_ENV=production node --env-file-if-exists=.env.local dist/server/index.js\"",
+    "start:lan": "INVESTRACE_PROFILE=production NEXT_DIST_DIR=.next-production concurrently -k -n web,api -c green,blue \"next start --hostname 0.0.0.0 --port 4174\" \"HOST=0.0.0.0 NODE_ENV=production node --env-file-if-exists=.env.local dist/server/index.js\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
-    "start:api": "HOST=127.0.0.1 NODE_ENV=production node --env-file-if-exists=.env.local dist/server/index.js",
-    "start:api:lan": "HOST=0.0.0.0 NODE_ENV=production node --env-file-if-exists=.env.local dist/server/index.js"
+    "start:api": "INVESTRACE_PROFILE=production HOST=127.0.0.1 NODE_ENV=production node --env-file-if-exists=.env.local dist/server/index.js",
+    "start:api:lan": "INVESTRACE_PROFILE=production HOST=0.0.0.0 NODE_ENV=production node --env-file-if-exists=.env.local dist/server/index.js"
   },
   "dependencies": {
     "@fastify/static": "^10.1.0",
