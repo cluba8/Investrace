@@ -52,11 +52,11 @@ export function createMarketDataProvider(env:ProviderEnvironment=process.env,fet
   const mode=configuredMode||(baseUrl?"http":"disabled");
   if(mode==="disabled"||mode==="none"||mode==="off")return createDisabledMarketDataProvider();
   if(mode!=="http")throw new Error(`不支持的数据提供方类型：${mode}`);
-  return createHttpMarketDataProvider({baseUrl,token:String(env.MARKET_DATA_TOKEN||""),timeoutMs:Number(env.MARKET_DATA_TIMEOUT_MS||8000),batchTimeoutMs:Number(env.MARKET_DATA_BATCH_TIMEOUT_MS||15000),quoteProviders:{cn:String(env.MARKET_DATA_CN_QUOTE_PROVIDER||env.MARKET_DATA_QUOTE_PROVIDER||"tushare"),hk:String(env.MARKET_DATA_HK_QUOTE_PROVIDER||"yahoo"),us:String(env.MARKET_DATA_US_QUOTE_PROVIDER||"yahoo")}},fetcher);
+  return createHttpMarketDataProvider({baseUrl,token:String(env.MARKET_DATA_TOKEN||""),timeoutMs:Number(env.MARKET_DATA_TIMEOUT_MS||8000),batchTimeoutMs:Number(env.MARKET_DATA_BATCH_TIMEOUT_MS||25000),quoteProviders:{cn:String(env.MARKET_DATA_CN_QUOTE_PROVIDER||env.MARKET_DATA_QUOTE_PROVIDER||"tushare"),hk:String(env.MARKET_DATA_HK_QUOTE_PROVIDER||"yahoo"),us:String(env.MARKET_DATA_US_QUOTE_PROVIDER||"yahoo")}},fetcher);
 }
 
 export function createHttpMarketDataProvider(config:{baseUrl:string;token?:string;timeoutMs?:number;batchTimeoutMs?:number;quoteProviders?:{cn?:string;hk?:string;us?:string}},fetcher:Fetcher=fetch):MarketDataProvider {
-  const baseUrl=config.baseUrl.replace(/\/$/,"");const timeoutMs=config.timeoutMs||8000;const batchTimeoutMs=config.batchTimeoutMs||15000;const quoteProviders={cn:String(config.quoteProviders?.cn||"tushare").trim(),hk:String(config.quoteProviders?.hk||"yahoo").trim(),us:String(config.quoteProviders?.us||"yahoo").trim()};
+  const baseUrl=config.baseUrl.replace(/\/$/,"");const timeoutMs=config.timeoutMs||8000;const batchTimeoutMs=config.batchTimeoutMs||25000;const quoteProviders={cn:String(config.quoteProviders?.cn||"tushare").trim(),hk:String(config.quoteProviders?.hk||"yahoo").trim(),us:String(config.quoteProviders?.us||"yahoo").trim()};
   const fallbackCapabilities=Object.fromEntries(marketDataCapabilities.map(item=>[item,true])) as MarketDataCapabilityMap;
   let statusCache:{expiresAt:number;value:MarketDataStatus}|null=null;
   const request=async(path:string,requestTimeoutMs=timeoutMs)=>{
