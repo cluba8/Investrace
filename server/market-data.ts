@@ -83,7 +83,7 @@ export function createHttpMarketDataProvider(config:{baseUrl:string;token?:strin
   };
   const ensure=async(capability:MarketDataCapability)=>{const current=await status();if(!current.capabilities[capability])throw new MarketDataUnavailableError(capability,`数据提供方未声明 ${capability} 能力`);};
   const quote=async(symbol:string):Promise<MarketDataQuote>=>{
-    try{await ensure("quotes");const normalized=normalizeProviderSymbol(symbol);const provider=quoteProviderForSymbol(normalized,quoteProviders);const response=await request(`/v1/quotes/${encodeURIComponent(normalized)}${provider?`?provider=${encodeURIComponent(provider)}`:""}`);if(!response.ok)throw new Error(`行情服务返回 ${response.status}`);return normalizeQuote(symbol,await response.json() as Record<string,unknown>);}
+    try{await ensure("quotes");const normalized=normalizeProviderSymbol(symbol);const provider=quoteProviderForSymbol(normalized,quoteProviders);const response=await request(`/v1/quotes/${encodeURIComponent(normalized)}${provider?`?provider=${encodeURIComponent(provider)}&refresh=true`:""}`);if(!response.ok)throw new Error(`行情服务返回 ${response.status}`);return normalizeQuote(symbol,await response.json() as Record<string,unknown>);}
     catch(error){return {symbol,status:error instanceof MarketDataUnavailableError?"unavailable":"error",priceMode:"unavailable",error:error instanceof Error?error.message:"行情服务不可用"};}
   };
   const quotes=async(symbols:string[]):Promise<MarketDataQuote[]>=>{
@@ -92,7 +92,7 @@ export function createHttpMarketDataProvider(config:{baseUrl:string;token?:strin
       await ensure("quotes");
       const requested=symbols.map(symbol=>({symbol,normalized:normalizeProviderSymbol(symbol)}));const groups=new Map<string,typeof requested>();
       for(const item of requested){const provider=quoteProviderForSymbol(item.normalized,quoteProviders);groups.set(provider,[...(groups.get(provider)||[]),item]);}
-      const payloads=await Promise.all([...groups].map(async([provider,items])=>{const parameters=new URLSearchParams({symbols:items.map(item=>item.normalized).join(","),provider});const response=await request(`/v1/quotes?${parameters}`,batchTimeoutMs);if(response.status===404||response.status===405)return {legacy:true,items:[],errors:[]};if(!response.ok)return {items:[],errors:items.map(item=>({symbol:item.normalized,error:`批量行情服务返回 ${response.status}`}))};return response.json() as Promise<{items?:Array<Record<string,unknown>>;errors?:Array<Record<string,unknown>>}>;}));
+      const payloads=await Promise.all([...groups].map(async([provider,items])=>{const parameters=new URLSearchParams({symbols:items.map(item=>item.normalized).join(","),provider,refresh:"true"});const response=await request(`/v1/quotes?${parameters}`,batchTimeoutMs);if(response.status===404||response.status===405)return {legacy:true,items:[],errors:[]};if(!response.ok)return {items:[],errors:items.map(item=>({symbol:item.normalized,error:`批量行情服务返回 ${response.status}`}))};return response.json() as Promise<{items?:Array<Record<string,unknown>>;errors?:Array<Record<string,unknown>>}>;}));
       if(payloads.some(payload=>"legacy" in payload&&payload.legacy))return Promise.all(symbols.map(quote));
       const items=new Map(payloads.flatMap(payload=>payload.items||[]).map(item=>[String(item.symbol||"").toUpperCase(),item]));
       const errors=new Map(payloads.flatMap(payload=>payload.errors||[]).map(item=>[String(item.symbol||"").toUpperCase(),String(item.error||"行情不可用")]));

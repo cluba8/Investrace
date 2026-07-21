@@ -15,7 +15,7 @@ describe("market data providers",()=>{
       expect((init?.headers as Record<string,string>).authorization).toBe("Bearer provider-secret");
       if(url.endsWith("/v1/capabilities"))return Response.json({provider:{id:"fixture"},capabilities:{quotes:true,history:true,fx:true,search:false,fundamentals:false}});
       if(url.includes("/v1/quotes/EXAMPLE/history"))return Response.json({bars:[{barAt:"2026-07-16T20:00:00Z",close:42}]});
-      if(url.endsWith("/v1/quotes/EXAMPLE?provider=yahoo"))return Response.json({symbol:"EXAMPLE",price:42,changePct:1.5,asOf:"2026-07-16T20:00:00Z",cached:true});
+      if(url.endsWith("/v1/quotes/EXAMPLE?provider=yahoo&refresh=true"))return Response.json({symbol:"EXAMPLE",price:42,changePct:1.5,asOf:"2026-07-16T20:00:00Z",cached:true});
       if(url.includes("/v1/fx?"))return Response.json({base:"USD",rates:{USD:1,CNY:7.2,HKD:7.8},asOf:"2026-07-16T00:00:00Z",source:"fixture"});
       return new Response(null,{status:404});
     });
@@ -31,8 +31,8 @@ describe("market data providers",()=>{
     const fetcher=vi.fn(async(input:string|URL)=>{
       const url=String(input);
       if(url.endsWith("/v1/capabilities")||url.includes("/v1/fx?"))return new Response(null,{status:404});
-      if(url.endsWith("/v1/quotes/CNY%3DX?provider=yahoo"))return Response.json({symbol:"CNY=X",price:7.1,quote_at:"2026-07-16T00:00:00Z",source:"legacy"});
-      if(url.endsWith("/v1/quotes/HKD%3DX?provider=yahoo"))return Response.json({symbol:"HKD=X",price:7.8,quote_at:"2026-07-16T00:00:00Z",source:"legacy"});
+      if(url.endsWith("/v1/quotes/CNY%3DX?provider=yahoo&refresh=true"))return Response.json({symbol:"CNY=X",price:7.1,quote_at:"2026-07-16T00:00:00Z",source:"legacy"});
+      if(url.endsWith("/v1/quotes/HKD%3DX?provider=yahoo&refresh=true"))return Response.json({symbol:"HKD=X",price:7.8,quote_at:"2026-07-16T00:00:00Z",source:"legacy"});
       return new Response(null,{status:404});
     });
     const provider=createHttpMarketDataProvider({baseUrl:"http://legacy.test"},fetcher);
@@ -72,6 +72,6 @@ describe("market data providers",()=>{
     const urls:string[]=[];const fetcher=vi.fn(async(input:string|URL)=>{const url=String(input);urls.push(url);if(url.endsWith("/v1/capabilities"))return Response.json({capabilities:{quotes:true}});if(url.includes("provider=tushare"))return Response.json({items:[{symbol:"600519.SH",price:1300,exchange:"XSHG",source:"tushare"}],errors:[]});if(url.includes("provider=yahoo"))return Response.json({items:[{symbol:"0700.HK",price:470,exchange:"HKG",source:"yahoo_chart"},{symbol:"MU",price:120,exchange:"NASDAQ",source:"yahoo_chart"}],errors:[]});return new Response(null,{status:404});});
     const provider=createHttpMarketDataProvider({baseUrl:"http://provider.test"},fetcher);const result=await provider.quotes?.(["0700.HK","600519.SH","MU"]);
     expect(result?.map(item=>item.symbol)).toEqual(["0700.HK","600519.SH","MU"]);expect(result?.every(item=>item.status==="available")).toBe(true);
-    expect(urls.some(url=>url.includes("symbols=600519.SH")&&url.includes("provider=tushare"))).toBe(true);expect(urls.some(url=>url.includes("symbols=0700.HK%2CMU")&&url.includes("provider=yahoo"))).toBe(true);
+    expect(urls.some(url=>url.includes("symbols=600519.SH")&&url.includes("provider=tushare")&&url.includes("refresh=true"))).toBe(true);expect(urls.some(url=>url.includes("symbols=0700.HK%2CMU")&&url.includes("provider=yahoo")&&url.includes("refresh=true"))).toBe(true);
   });
 });
