@@ -3,6 +3,10 @@ import { AppShell } from "./app-shell";
 import { Providers } from "./providers";
 import "./globals.css";
 
+// This local-first app is upgraded in place. Serving a year-cached static shell
+// can leave an open browser pointing at JavaScript chunks from the prior build.
+export const dynamic = "force-dynamic";
+
 export const metadata:Metadata={
   metadataBase:new URL(process.env.APP_ORIGIN||"http://127.0.0.1:4174"),
   title:"投轨",

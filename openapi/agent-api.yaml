@@ -247,6 +247,28 @@ paths:
         "403": { $ref: "#/components/responses/RemoteDisabled" }
         "404": { description: Decision not found }
         "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/executions:
+    post:
+      operationId: recordPostTradeExecution
+      summary: Record a confirmed trade first and create an audit-labeled draft decision for later completion
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PostTradeExecutionCommit" }
+      responses:
+        "201":
+          description: Execution recorded and post-trade draft created
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExecutionCommitResult" } } }
+        "200":
+          description: Idempotent replay
+          content: { application/json: { schema: { $ref: "#/components/schemas/ExecutionCommitResult" } } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/RemoteDisabled" }
+        "409": { $ref: "#/components/responses/Conflict" }
 components:
   securitySchemes:
     bearerAuth:
@@ -287,6 +309,8 @@ components:
       properties:
         caseId: { type: [string, "null"] }
         relationType: { type: string, enum: [initial, continuation, stronger, weaker, invalidated, valuation, exit], default: initial }
+        caseTitle: { type: string, description: Case-level title shared by every instrument and decision }
+        caseType: { type: string, enum: [single_asset, rotation, basket, pair_trade, hedge, event, other], default: single_asset }
         company: { type: string, minLength: 1 }
         symbol: { type: string }
         action: { type: string, enum: [buy, add, reduce, sell, hold] }
@@ -300,6 +324,27 @@ components:
         cancelConditions: { type: string, default: "" }
         stopLossPlan: { oneOf: [{ $ref: "#/components/schemas/StopLossPlan" }, { type: "null" }] }
         answers: { $ref: "#/components/schemas/DecisionAnswers" }
+        legs:
+          type: array
+          minItems: 1
+          maxItems: 12
+          items: { $ref: "#/components/schemas/DecisionLegInput" }
+    DecisionLegInput:
+      type: object
+      required: [symbol, company, action]
+      properties:
+        id: { type: string, description: Existing leg id when revising a draft }
+        symbol: { type: string, minLength: 1 }
+        company: { type: string, minLength: 1 }
+        action: { type: string, enum: [buy, add, reduce, sell, hold] }
+        role: { type: string, enum: [primary, source, destination, hedge, benchmark, watch] }
+        targetWeight: { type: [number, "null"], minimum: 0, maximum: 100 }
+        planPriceMin: { type: [number, "null"], exclusiveMinimum: 0 }
+        planPriceMax: { type: [number, "null"], exclusiveMinimum: 0 }
+        planQuantity: { type: [number, "null"], exclusiveMinimum: 0 }
+        executionDeadline: { type: [string, "null"], format: date }
+        cancelConditions: { type: string, default: "" }
+        fundingLegId: { type: [string, "null"] }
     DecisionAnswers:
       type: object
       properties:
@@ -432,6 +477,7 @@ components:
       type: object
       required: [side, executedAt, price, quantity]
       properties:
+        decisionLegId: { type: string, description: Required when the decision contains multiple actions }
         accountKey: { type: string, minLength: 1, description: Required when the portfolio has multiple broker accounts }
         side: { type: string, enum: [buy, sell] }
         executedAt: { type: string, description: Exact execution time supplied by the user }
@@ -504,6 +550,23 @@ components:
           properties:
             execution: { const: true }
         execution: { $ref: "#/components/schemas/ExecutionInput", description: Same-currency trades remain price × quantity ± fees. Cross-currency trades require an explicit exact settlement principal or settlement FX rate; the service never uses market FX for broker cash accounting. }
+    PostTradeExecutionCommit:
+      type: object
+      required: [idempotencyKey, confirmation, trade]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [execution]
+          properties:
+            execution: { const: true }
+        trade:
+          type: object
+          required: [symbol, execution]
+          properties:
+            company: { type: string, description: Optional display name; defaults to an existing position name or symbol }
+            symbol: { type: string, minLength: 1 }
+            execution: { $ref: "#/components/schemas/ExecutionInput" }
     ExecutionCommitResult:
       type: object
       required: [id, decisionId, execution, portfolioBeforeSnapshotId, portfolioSnapshotId, portfolio, executionProgress, auditRequestId, replayed]
@@ -517,6 +580,10 @@ components:
         executionProgress: { type: object, additionalProperties: true }
         auditRequestId: { type: string, format: uuid }
         replayed: { type: boolean }
+        postTrade: { type: boolean }
+        decisionStatus: { type: string, enum: [draft] }
+        decisionUrl: { type: string }
+        recordedAt: { type: string, format: date-time }
     Error:
       type: object
       required: [error]

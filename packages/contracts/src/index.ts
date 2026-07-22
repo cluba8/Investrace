@@ -58,6 +58,23 @@ export const decisionAnswersSchema = z.object({
 });
 
 export const decisionRelationSchema = z.enum(["initial", "continuation", "stronger", "weaker", "invalidated", "valuation", "exit"]);
+export const investmentCaseTypeSchema=z.enum(["single_asset","rotation","basket","pair_trade","hedge","event","other"]);
+export const caseInstrumentRoleSchema=z.enum(["primary","source","destination","hedge","benchmark","watch"]);
+
+export const decisionLegInputSchema=z.object({
+  id:z.string().optional(),
+  symbol:z.string().trim().min(1),
+  company:z.string().trim().min(1),
+  action:z.enum(["buy","add","reduce","sell","hold"]),
+  targetWeight:z.coerce.number().min(0).max(100).nullable().optional(),
+  planPriceMin:z.coerce.number().positive().nullable().optional(),
+  planPriceMax:z.coerce.number().positive().nullable().optional(),
+  planQuantity:z.coerce.number().positive().nullable().optional(),
+  executionDeadline:z.string().nullable().optional(),
+  cancelConditions:z.string().default(""),
+  role:caseInstrumentRoleSchema.optional(),
+  fundingLegId:z.string().nullable().optional(),
+});
 
 export const stopLossPlanSchema = z.object({
   enabled: z.boolean().default(false),
@@ -77,6 +94,8 @@ export const decisionInputSchema = z.object({
   id: z.string().optional(),
   caseId: z.string().nullable().optional(),
   relationType: decisionRelationSchema.default("initial"),
+  caseTitle:z.string().trim().optional(),
+  caseType:investmentCaseTypeSchema.optional(),
   company: z.string().trim().min(1),
   symbol: z.string().trim().default(""),
   action: z.enum(["buy", "add", "reduce", "sell", "hold"]),
@@ -90,12 +109,19 @@ export const decisionInputSchema = z.object({
   cancelConditions: z.string().default(""),
   stopLossPlan: stopLossPlanSchema.nullable().optional(),
   answers: decisionAnswersSchema,
+  legs:z.array(decisionLegInputSchema).min(1).max(12).optional(),
 }).superRefine((value, context) => {
   if (["reduce", "sell"].includes(value.action) && value.stopLossPlan?.enabled) {
     context.addIssue({ code: "custom", path: ["stopLossPlan", "enabled"], message: "减仓和清仓决策不适用价格止损规则" });
   }
   if (value.stopLossPlan?.enabled && !value.symbol) {
     context.addIssue({ code: "custom", path: ["symbol"], message: "创建价格止损通知前必须填写证券代码" });
+  }
+  const legs=value.legs||[];
+  if(legs.length>1&&value.stopLossPlan?.enabled)context.addIssue({code:"custom",path:["stopLossPlan","enabled"],message:"多动作决策暂不支持案例级价格止损，请在单独动作中管理"});
+  if(value.caseType==="rotation"){
+    if(!legs.some(leg=>leg.action==="sell"||leg.action==="reduce"))context.addIssue({code:"custom",path:["legs"],message:"换仓决策至少需要一个卖出或减仓动作"});
+    if(!legs.some(leg=>leg.action==="buy"||leg.action==="add"))context.addIssue({code:"custom",path:["legs"],message:"换仓决策至少需要一个买入或加仓动作"});
   }
 });
 
@@ -210,6 +236,7 @@ const stockConnectContractNoteSchema=z.object({
 });
 
 export const executionInputSchema = z.object({
+  decisionLegId:z.string().trim().min(1).optional(),
   accountKey: z.string().trim().min(1).optional(),
   side: z.enum(["buy", "sell"]),
   executedAt: z.string().min(1),
@@ -234,6 +261,20 @@ export const agentExecutionInputSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(200),
   confirmation: z.object({ execution: z.boolean().default(false) }),
   execution: executionInputSchema,
+}).superRefine((value, context) => {
+  if (!value.confirmation.execution) {
+    context.addIssue({ code: "custom", path: ["confirmation", "execution"], message: "补录成交并更新持仓前必须取得用户明确确认" });
+  }
+});
+
+export const agentPostTradeExecutionInputSchema = z.object({
+  idempotencyKey: z.string().trim().min(8).max(200),
+  confirmation: z.object({ execution: z.boolean().default(false) }),
+  trade: z.object({
+    company: z.string().trim().optional(),
+    symbol: z.string().trim().min(1),
+    execution: executionInputSchema,
+  }),
 }).superRefine((value, context) => {
   if (!value.confirmation.execution) {
     context.addIssue({ code: "custom", path: ["confirmation", "execution"], message: "补录成交并更新持仓前必须取得用户明确确认" });
@@ -295,9 +336,11 @@ export const voidDecisionInputSchema = z.object({ reason: z.string().trim().min(
 
 export type PortfolioInput = z.infer<typeof portfolioInputSchema>;
 export type DecisionInput = z.infer<typeof decisionInputSchema>;
+export type DecisionLegInput = z.infer<typeof decisionLegInputSchema>;
 export type AgentDecisionCommitInput = z.infer<typeof agentDecisionCommitInputSchema>;
 export type ExecutionInput = z.infer<typeof executionInputSchema>;
 export type AgentExecutionInput = z.infer<typeof agentExecutionInputSchema>;
+export type AgentPostTradeExecutionInput = z.infer<typeof agentPostTradeExecutionInputSchema>;
 export type AgentDraftCleanupInput = z.infer<typeof agentDraftCleanupInputSchema>;
 export type ReviewInput = z.infer<typeof reviewInputSchema>;
 export type CorrectionInput = z.infer<typeof correctionInputSchema>;

@@ -1,0 +1,1 @@
+ALTER TABLE `decisions` ADD `recording_mode` text DEFAULT 'pre_trade' NOT NULL;

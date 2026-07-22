@@ -219,6 +219,14 @@ export function decisionReadiness(input: DecisionInput, context: { hasSnapshot?:
     missing.push("计划价格区间");
   }
   if(input.action==="sell"&&input.targetWeight!==0)missing.push("清仓后目标仓位应为0");
+  if(input.legs&&input.legs.length>1){
+    input.legs.forEach((leg,index)=>{
+      const prefix=`动作 ${index+1}（${leg.symbol}）`;
+      if(leg.planPriceMin!=null&&leg.planPriceMax!=null&&leg.planPriceMin>leg.planPriceMax)missing.push(`${prefix}计划价格区间`);
+      if(leg.action==="sell"&&leg.targetWeight!==0)missing.push(`${prefix}清仓后目标仓位应为0`);
+    });
+    prompts.push(`这是包含 ${input.legs.length} 个动作的整体决策，请确认各动作必须在同一投资逻辑下理解。`);
+  }
   return { ready: missing.length === 0, missing, prompts };
 }
 
@@ -228,11 +236,12 @@ export function decisionMarkdown(input: DecisionInput, snapshotSummary: string, 
   const stopLoss=profile.allowsStopLoss&&input.stopLossPlan?.enabled?`\n## 结构化止损计划\n\n- 规则：每个交易日正式收盘价低于 ${input.stopLossPlan.threshold ?? "—"}\n- 触发动作：${input.stopLossPlan.actionText}\n- 开始日期：${input.stopLossPlan.startsOn}\n- 到期日期：${input.stopLossPlan.expiresOn || "长期有效"}\n- 邮件通知：${input.stopLossPlan.emailNotification?"已加入":"未加入"}\n`:"";
   const execution=input.action==="hold"?"":`- 执行价格区间：${input.planPriceMin ?? "—"}–${input.planPriceMax ?? "—"}\n- 计划数量：${input.planQuantity ?? "—"}\n- 执行期限：${input.executionDeadline ?? "—"}\n- 取消条件：${input.cancelConditions || "—"}\n\n`;
   const technical=input.answers.technicalAnalysis?.enabled?`## 技术分析判断\n\n- 分析周期：${input.answers.technicalAnalysis.timeframe}\n- 市场结构与趋势：${input.answers.technicalAnalysis.marketStructure}\n- 关键价位：${input.answers.technicalAnalysis.keyLevels}\n- 触发条件：${input.answers.technicalAnalysis.triggerConditions}\n- 失效条件：${input.answers.technicalAnalysis.invalidationConditions}\n- 退出计划：${input.answers.technicalAnalysis.exitPlan}\n- 指标与参数：${input.answers.technicalAnalysis.indicators || "未使用或未填写"}\n\n`:"";
+  const legs=input.legs&&input.legs.length>1?`## 决策动作\n\n${input.legs.map((leg,index)=>`${index+1}. ${leg.company}（${leg.symbol}）· ${{buy:"新建仓",add:"加仓",reduce:"减仓",sell:"清仓",hold:"继续持有"}[leg.action]}\n   - 目标仓位：${leg.targetWeight??"—"}%\n   - 计划价格：${leg.planPriceMin??"—"}–${leg.planPriceMax??"—"}\n   - 计划数量：${leg.planQuantity??"—"}\n   - 执行期限：${leg.executionDeadline??"—"}\n   - 取消条件：${leg.cancelConditions||"—"}`).join("\n")}\n\n`:"";
   return `# ${input.company}投资决策快照\n\n` +
     `- 标的：${input.company} ${input.symbol}\n- 动作：${actionLabel}\n- 决策日期：${input.decisionDate}\n` +
     `- 案例关系：${input.relationType}\n- 相对上次变化：${input.answers.whatChanged || "首次决策"}\n` +
     `- 交易后目标仓位：${input.targetWeight ?? "未填写"}%\n- 固化时间：${finalizedAt}\n\n` +
-    execution +
+    execution + legs +
     `## 决策时组合\n\n${snapshotSummary}\n\n## ${profile.thesisLabel}\n\n${input.answers.thesis}\n\n` +
     `## ${profile.whyNowLabel}\n\n${input.answers.whyNow}\n\n${technical}## 机会成本\n\n${input.answers.opportunityCost || "待验证"}\n\n` +
     `## 市场环境\n\n${input.answers.marketContext || "未发现与本决策直接相关的市场因素"}\n\n` +

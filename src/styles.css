@@ -256,6 +256,8 @@ input:focus,textarea:focus,select:focus { border-color:#47705d; box-shadow:0 0 0
 .timeline p { margin:0; color:#57625b; }
 .score-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; }
 .maintenance-actions { display:flex; justify-content:space-between; gap:12px; margin-top:18px; padding-top:14px; border-top:1px solid var(--line); }
+.case-close-panel { margin-bottom:20px; display:flex; align-items:center; justify-content:space-between; gap:20px; }
+.case-close-panel p { margin:5px 0 0; color:var(--muted); }
 .danger { color:var(--red); }
 .export-link { display:block; margin-top:10px; padding:13px; text-align:center; border-bottom:1px solid var(--green); color:var(--green); font-weight:700; }
 .modal-backdrop { position:fixed; inset:0; z-index:50; padding:25px; display:grid; place-items:center; background:rgba(15,27,21,.65); }

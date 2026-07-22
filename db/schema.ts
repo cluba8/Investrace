@@ -63,6 +63,10 @@ export const investmentCases = sqliteTable("investment_cases", {
   userId: text("user_id").notNull(),
   symbol: text("symbol").notNull(),
   company: text("company").notNull(),
+  title: text("title"),
+  thesisSummary: text("thesis_summary").notNull().default(""),
+  caseType: text("case_type").notNull().default("single_asset"),
+  baseCurrency: text("base_currency"),
   status: text("status").notNull().default("active"),
   openedAt: text("opened_at").notNull(),
   closedAt: text("closed_at"),
@@ -73,6 +77,19 @@ export const investmentCases = sqliteTable("investment_cases", {
   index("investment_cases_user_symbol_idx").on(table.userId, table.symbol),
 ]);
 
+export const caseInstruments = sqliteTable("case_instruments", {
+  id: text("id").primaryKey(),
+  caseId: text("case_id").notNull().references(() => investmentCases.id),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull(),
+  role: text("role").notNull().default("primary"),
+  addedAt: text("added_at").notNull(),
+  removedAt: text("removed_at"),
+}, (table) => [
+  index("case_instruments_case_idx").on(table.caseId, table.addedAt),
+  index("case_instruments_symbol_idx").on(table.symbol),
+]);
+
 export const decisions = sqliteTable("decisions", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull(),
@@ -81,6 +98,7 @@ export const decisions = sqliteTable("decisions", {
   priorDecisionId: text("prior_decision_id"),
   relationType: text("relation_type").notNull().default("initial"),
   status: text("status").notNull(),
+  recordingMode: text("recording_mode").notNull().default("pre_trade"),
   company: text("company").notNull(),
   symbol: text("symbol").notNull(),
   action: text("action").notNull(),
@@ -104,6 +122,27 @@ export const decisions = sqliteTable("decisions", {
 }, (table) => [
   index("decisions_user_updated_idx").on(table.userId, table.updatedAt),
   index("decisions_case_created_idx").on(table.caseId, table.createdAt),
+]);
+
+export const decisionLegs = sqliteTable("decision_legs", {
+  id: text("id").primaryKey(),
+  decisionId: text("decision_id").notNull().references(() => decisions.id),
+  symbol: text("symbol").notNull(),
+  company: text("company").notNull(),
+  action: text("action").notNull(),
+  sequence: integer("sequence").notNull().default(0),
+  targetWeight: real("target_weight"),
+  planPriceMin: real("plan_price_min"),
+  planPriceMax: real("plan_price_max"),
+  planQuantity: real("plan_quantity"),
+  executionDeadline: text("execution_deadline"),
+  cancelConditions: text("cancel_conditions").notNull().default(""),
+  fundingLegId: text("funding_leg_id"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("decision_legs_decision_idx").on(table.decisionId, table.sequence),
+  index("decision_legs_symbol_idx").on(table.symbol),
 ]);
 
 export const notificationSettings = sqliteTable("notification_settings", {
@@ -254,6 +293,7 @@ export const agentPairingSessions = sqliteTable("agent_pairing_sessions", {
 export const executions = sqliteTable("executions", {
   id: text("id").primaryKey(),
   decisionId: text("decision_id").notNull().references(() => decisions.id),
+  decisionLegId: text("decision_leg_id").references(() => decisionLegs.id),
   accountKey: text("account_key"),
   portfolioBeforeSnapshotId: text("portfolio_before_snapshot_id").references(() => portfolioSnapshots.id),
   portfolioSnapshotId: text("portfolio_snapshot_id").references(() => portfolioSnapshots.id),

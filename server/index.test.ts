@@ -216,6 +216,23 @@ describe("Investrace API", () => {
     expect(replay.statusCode).toBe(200);expect(replay.json()).toMatchObject({deletedDraftIds:cleanupPayload.draftIds,replayed:true});
   });
 
+  it("lets the local UI delete only an unlinked draft and removes its empty investment case",async()=>{
+    const app=await testApp();await createPortfolio(app);
+    const draft=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,company:"待删除草稿",symbol:"DELETE-ME"}});
+    expect(draft.statusCode).toBe(201);
+    expect((await app.inject({method:"DELETE",url:`/api/decisions/${draft.json().id}`,payload:{confirmed:false}})).statusCode).toBe(400);
+    const removed=await app.inject({method:"DELETE",url:`/api/decisions/${draft.json().id}`,payload:{confirmed:true}});
+    expect(removed.statusCode).toBe(200);expect(removed.json()).toMatchObject({id:draft.json().id,status:"deleted",deleted:true,investmentCaseDeleted:true});
+    expect((await app.inject({method:"GET",url:`/api/decisions/${draft.json().id}`})).statusCode).toBe(404);
+    const bootstrap=(await app.inject({method:"GET",url:"/api/bootstrap"})).json();
+    expect(bootstrap.decisions).toEqual([]);expect(bootstrap.investmentCases).toEqual([]);expect(bootstrap.actionQueue).toEqual([]);
+
+    const formal=await app.inject({method:"POST",url:"/api/decisions",payload:completeDecision});
+    await app.inject({method:"POST",url:`/api/decisions/${formal.json().id}/finalize`});
+    const rejected=await app.inject({method:"DELETE",url:`/api/decisions/${formal.json().id}`,payload:{confirmed:true}});
+    expect(rejected.statusCode).toBe(409);expect(rejected.json().error).toContain("正式记录请使用作废功能");
+  });
+
   it("lets an authorized Agent idempotently record a confirmed execution and update the portfolio snapshot",async()=>{
     const app=await agentTestApp();
     await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"primary",name:"主账户",cashValue:1000,cashCurrency:"USD",positions:[]}]}});
@@ -233,6 +250,45 @@ describe("Investrace API", () => {
     const detail=(await app.inject({method:"GET",url:`/api/decisions/${decisionId}`})).json();expect(detail.executions).toHaveLength(1);expect(detail.executions[0]).toMatchObject({quantity:2,price:120,note:"Agent 补录"});
     const latest=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().portfolio;expect(latest.id).toBe(result.json().portfolioSnapshotId);expect(latest.positions[0]).toMatchObject({symbol:"EXAMPLE",quantity:2,cost_price:120.5});
     const conflict=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload:{...payload,execution:{...execution,quantity:3}}});expect(conflict.statusCode).toBe(409);expect(conflict.json()).toMatchObject({code:"idempotency_conflict"});
+  });
+
+  it("records a trade before its decision rationale and keeps the later rationale audit-labeled",async()=>{
+    const app=await agentTestApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"primary",name:"主账户",cashValue:1000,cashCurrency:"USD",positions:[]}]}});
+    const payload={idempotencyKey:"post-trade-example-20260722",confirmation:{execution:true},trade:{company:"Example Corp",symbol:"EXAMPLE",execution:{accountKey:"primary",side:"buy",executedAt:"2026-07-22T09:31:00+08:00",price:120,quantity:2,fees:1,note:"先成交后补录"}}};
+    const created=await app.inject({method:"POST",url:"/api/agent/v1/executions",headers:agentHeaders,payload});
+    expect(created.statusCode).toBe(201);expect(created.json()).toMatchObject({postTrade:true,decisionStatus:"draft",decisionUrl:expect.stringMatching(/\/edit$/),execution:{side:"buy",price:120,quantity:2},portfolio:{accounts:[{accountKey:"primary",cashValue:759,positions:[{symbol:"EXAMPLE",quantity:2}]}]},replayed:false});
+    const decisionId=created.json().decisionId;
+    const detail=(await app.inject({method:"GET",url:`/api/decisions/${decisionId}`})).json();
+    expect(detail).toMatchObject({status:"draft",recording_mode:"post_trade",executions:[{note:"先成交后补录"}]});
+    const queue=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().actionQueue;
+    expect(queue).toContainEqual(expect.objectContaining({decisionId,type:"draft",recordingMode:"post_trade"}));
+    const updated=await app.inject({method:"PUT",url:`/api/decisions/${decisionId}`,payload:{...completeDecision,company:"Example Corp",symbol:"EXAMPLE",planQuantity:2}});
+    expect(updated.statusCode).toBe(200);
+    const finalized=await app.inject({method:"POST",url:`/api/decisions/${decisionId}/finalize`});
+    expect(finalized.statusCode).toBe(200);
+    const completed=(await app.inject({method:"GET",url:`/api/decisions/${decisionId}`})).json();
+    expect(completed).toMatchObject({status:"finalized",recording_mode:"post_trade",answers:{thesis:"长期竞争优势仍在扩大。"}});
+    expect(new Date(completed.finalized_at).getTime()).toBeGreaterThan(new Date(completed.executions[0].executed_at).getTime());
+    const replay=await app.inject({method:"POST",url:"/api/agent/v1/executions",headers:agentHeaders,payload});
+    expect(replay.statusCode).toBe(200);expect(replay.json()).toMatchObject({decisionId,postTrade:true,replayed:true});
+  });
+
+  it("keeps a DRAM to Micron rotation in one active multi-instrument case with leg-specific executions",async()=>{
+    const app=await testApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:100,cashCurrency:"USD",positions:[{symbol:"DRAM",name:"DRAM ETF",quantity:10,costPrice:18,price:20,currency:"USD"}]}]}});
+    const rotation={...completeDecision,caseTitle:"存储周期：DRAM ETF 换仓美光",caseType:"rotation",company:"DRAM ETF",symbol:"DRAM",action:"sell",targetWeight:0,nextReviewAt:"2026-10-14",planPriceMin:19,planPriceMax:21,planQuantity:10,legs:[{company:"DRAM ETF",symbol:"DRAM",action:"sell",targetWeight:0,planPriceMin:19,planPriceMax:21,planQuantity:10,executionDeadline:"2026-07-24",cancelConditions:"换仓逻辑失效",role:"source"},{company:"Micron Technology",symbol:"MU",action:"buy",targetWeight:20,planPriceMin:95,planPriceMax:105,planQuantity:2,executionDeadline:"2026-07-24",cancelConditions:"美光估值超出上限",role:"destination"}]};
+    const created=await app.inject({method:"POST",url:"/api/decisions",payload:rotation});expect(created.statusCode).toBe(201);
+    const draftDetail=(await app.inject({method:"GET",url:`/api/decisions/${created.json().id}`})).json();
+    expect(draftDetail.legs).toHaveLength(2);expect(draftDetail.investmentCase).toMatchObject({title:"存储周期：DRAM ETF 换仓美光",caseType:"rotation",instruments:[{symbol:"DRAM",role:"source"},{symbol:"MU",role:"destination"}]});
+    expect((await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/finalize`})).statusCode).toBe(200);
+    const [source,destination]=draftDetail.legs;
+    const sold=await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/executions`,payload:{decisionLegId:source.id,accountKey:"broker",side:"sell",executedAt:"2026-07-22T10:00:00+08:00",price:20,quantity:10,fees:0,note:"卖出来源腿"}});expect(sold.statusCode).toBe(201);
+    const afterSell=(await app.inject({method:"GET",url:`/api/investment-cases/${draftDetail.investmentCase.id}`})).json();expect(afterSell.investmentCase.status).toBe("active");
+    expect((await app.inject({method:"GET",url:"/api/bootstrap"})).json().actionQueue).toContainEqual(expect.objectContaining({decisionId:created.json().id,type:"execution",progress:50}));
+    const bought=await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/executions`,payload:{decisionLegId:destination.id,accountKey:"broker",side:"buy",executedAt:"2026-07-22T10:05:00+08:00",price:100,quantity:2,fees:0,note:"买入去向腿"}});expect(bought.statusCode).toBe(201);
+    const detail=(await app.inject({method:"GET",url:`/api/decisions/${created.json().id}`})).json();expect(detail.executions).toEqual(expect.arrayContaining([expect.objectContaining({decision_leg_id:source.id}),expect.objectContaining({decision_leg_id:destination.id})]));
+    const portfolio=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().portfolio;expect(portfolio.accounts[0]).toMatchObject({cash_value:100,positions:[{symbol:"MU",quantity:2}]});
   });
 
   it("records an HKD-quoted Stock Connect buy with explicit CNY settlement",async()=>{
@@ -540,7 +596,7 @@ describe("Investrace API", () => {
     expect(exported.body).toContain("# 示例公司投资决策快照");
   });
 
-  it("links decisions into an investment case and closes it after a full exit",async()=>{
+  it("links decisions into an investment case and closes it only after user confirmation",async()=>{
     const app=await testApp();await createPortfolio(app);
     const buy=await app.inject({method:"POST",url:"/api/decisions",payload:completeDecision});const buyId=buy.json().id;
     expect((await app.inject({method:"POST",url:`/api/decisions/${buyId}/finalize`})).statusCode).toBe(200);
@@ -552,7 +608,9 @@ describe("Investrace API", () => {
     const sellDraft=(await app.inject({method:"GET",url:`/api/decisions/${sellId}`})).json();expect(sellDraft).toMatchObject({case_id:buyDetail.case_id,prior_decision_id:buyId,relation_type:"invalidated"});expect(sellDraft.caseDecisions).toHaveLength(2);
     expect((await app.inject({method:"POST",url:`/api/decisions/${sellId}/finalize`})).statusCode).toBe(200);
     expect((await app.inject({method:"POST",url:`/api/decisions/${sellId}/executions`,payload:{side:"sell",executedAt:"2027-01-14T09:30",price:90,quantity:100,fees:0,note:"完全退出"}})).statusCode).toBe(201);
-    let bootstrap=(await app.inject({method:"GET",url:"/api/bootstrap"})).json();expect(bootstrap.investmentCases.find((item:{id:string})=>item.id===buyDetail.case_id).status).toBe("closed");
+    let bootstrap=(await app.inject({method:"GET",url:"/api/bootstrap"})).json();expect(bootstrap.investmentCases.find((item:{id:string})=>item.id===buyDetail.case_id).status).toBe("active");expect(bootstrap.actionQueue).not.toContainEqual(expect.objectContaining({decisionId:sellId,type:"exit_review"}));
+    expect((await app.inject({method:"POST",url:`/api/investment-cases/${buyDetail.case_id}/close`,payload:{confirmed:true}})).statusCode).toBe(200);
+    bootstrap=(await app.inject({method:"GET",url:"/api/bootstrap"})).json();expect(bootstrap.actionQueue).toContainEqual(expect.objectContaining({decisionId:sellId,type:"exit_review"}));
     const caseDetail=await app.inject({method:"GET",url:`/api/investment-cases/${buyDetail.case_id}`});expect(caseDetail.statusCode).toBe(200);expect(caseDetail.json()).toMatchObject({investmentCase:{id:buyDetail.case_id,status:"closed",latestDecisionId:sellId},decisions:[{id:buyId,relation_type:"initial",execution_count:1},{id:sellId,relation_type:"invalidated",execution_count:1}]});
 
     const nextBuy=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,decisionDate:"2027-06-01"}});const nextDetail=(await app.inject({method:"GET",url:`/api/decisions/${nextBuy.json().id}`})).json();expect(nextDetail.case_id).not.toBe(buyDetail.case_id);expect(nextDetail.relation_type).toBe("initial");
@@ -575,16 +633,48 @@ describe("Investrace API", () => {
     expect(execution.statusCode).toBe(409);
   });
 
-  it("turns a completed sell into an exit review and closes it after review", async () => {
+  it("allows an event review on a voided decision without making it executable again", async () => {
+    const app = await testApp();
+    await createPortfolio(app);
+    const created = await app.inject({ method: "POST", url: "/api/decisions", payload: completeDecision });
+    const id = created.json().id;
+    expect((await app.inject({ method: "POST", url: `/api/decisions/${id}/finalize` })).statusCode).toBe(200);
+    expect((await app.inject({ method: "POST", url: `/api/decisions/${id}/void`, payload: { reason: "计划条件失效，未执行" } })).statusCode).toBe(200);
+
+    const review = await app.inject({
+      method: "POST",
+      url: `/api/decisions/${id}/reviews`,
+      payload: { reviewType: "event", reviewedAt: "2026-07-22", thesisStatus: "unchanged", outcome: "未及时执行，随后价格下跌并产生浮亏", lessons: "复盘未执行的操作纪律", nextAction: "observe", nextReviewAt: "2026-08-22", judgmentScore: 3, executionScore: 1, resultScore: 2, luckScore: 2 },
+    });
+    expect(review.statusCode).toBe(201);
+    expect((await app.inject({ method: "GET", url: `/api/decisions/${id}` })).json()).toMatchObject({ status: "voided", executions: [], reviews: [{ review_type: "event" }] });
+
+    const execution = await app.inject({ method: "POST", url: `/api/decisions/${id}/executions`, payload: { side: "buy", executedAt: "2026-07-22T09:30", price: 100, quantity: 1, fees: 0, note: "" } });
+    expect(execution.statusCode).toBe(409);
+  });
+
+  it("creates the final review task only after the user confirms the case has ended", async () => {
     const app = await testApp();
     await app.inject({ method: "POST", url: "/api/portfolio/snapshots", payload: { cashValue: 10000, currency: "USD", source: "manual", positions: [{ symbol: "EXAMPLE", name: "示例公司", quantity: 10, costPrice: 80, price: 100, marketValue: 1000, currency: "USD", sector: "" }] } });
     const sell = { ...completeDecision, action: "sell", planQuantity: 10, targetWeight: 0 };
     const created = await app.inject({ method: "POST", url: "/api/decisions", payload: sell }); const id = created.json().id;
     expect((await app.inject({ method: "POST", url: `/api/decisions/${id}/finalize` })).statusCode).toBe(200);
     await app.inject({ method: "POST", url: `/api/decisions/${id}/executions`, payload: { side: "sell", executedAt: "2026-07-15T09:30", price: 100, quantity: 10, fees: 0, note: "清仓" } });
+    expect((await app.inject({ method: "GET", url: "/api/bootstrap" })).json().actionQueue).not.toContainEqual(expect.objectContaining({ decisionId: id, type: "exit_review" }));
+    const reviewPayload={ reviewType: "exit", reviewedAt: "2026-07-15", thesisStatus: "broken", outcome: "投资结束", lessons: "记录教训", nextAction: "exit", judgmentScore: 3, executionScore: 4, resultScore: 2, luckScore: 2 };
+    expect((await app.inject({method:"POST",url:`/api/decisions/${id}/reviews`,payload:reviewPayload})).statusCode).toBe(409);
+    const caseId=(await app.inject({method:"GET",url:`/api/decisions/${id}`})).json().case_id;
+    expect((await app.inject({method:"POST",url:`/api/investment-cases/${caseId}/close`,payload:{confirmed:true}})).statusCode).toBe(200);
     expect((await app.inject({ method: "GET", url: "/api/bootstrap" })).json().actionQueue).toContainEqual(expect.objectContaining({ decisionId: id, type: "exit_review" }));
-    await app.inject({ method: "POST", url: `/api/decisions/${id}/reviews`, payload: { reviewType: "exit", reviewedAt: "2026-07-15", thesisStatus: "broken", outcome: "投资结束", lessons: "记录教训", nextAction: "exit", judgmentScore: 3, executionScore: 4, resultScore: 2, luckScore: 2 } });
+    await app.inject({ method: "POST", url: `/api/decisions/${id}/reviews`, payload:reviewPayload });
     expect((await app.inject({ method: "GET", url: "/api/bootstrap" })).json().actionQueue).not.toContainEqual(expect.objectContaining({ decisionId: id }));
+  });
+
+  it("does not create a review task merely because nextReviewAt has passed",async()=>{
+    const app=await testApp();await createPortfolio(app);
+    const created=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,nextReviewAt:"2020-01-01"}});await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/finalize`});
+    const queue=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().actionQueue;
+    expect(queue).not.toContainEqual(expect.objectContaining({decisionId:created.json().id,type:"review"}));
   });
 
   it("keeps corrections and voids in the audit trail and full export", async () => {

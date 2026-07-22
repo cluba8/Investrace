@@ -134,6 +134,20 @@
       "when": 1784533831544,
       "tag": "0018_nifty_thunderball",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1784685952603,
+      "tag": "0019_aberrant_hobgoblin",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1784695456097,
+      "tag": "0020_absent_snowbird",
+      "breakpoints": true
     }
   ]
 }
