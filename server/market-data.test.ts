@@ -15,7 +15,7 @@ describe("market data providers",()=>{
       expect((init?.headers as Record<string,string>).authorization).toBe("Bearer provider-secret");
       if(url.endsWith("/v1/capabilities"))return Response.json({provider:{id:"fixture"},capabilities:{quotes:true,history:true,fx:true,search:false,fundamentals:false}});
       if(url.includes("/v1/quotes/EXAMPLE/history"))return Response.json({bars:[{barAt:"2026-07-16T20:00:00Z",close:42}]});
-      if(url.endsWith("/v1/quotes/EXAMPLE?provider=yahoo&refresh=true"))return Response.json({symbol:"EXAMPLE",price:42,changePct:1.5,asOf:"2026-07-16T20:00:00Z",cached:true});
+      if(url.endsWith("/v1/quotes/EXAMPLE?provider=longport&refresh=true"))return Response.json({symbol:"EXAMPLE",price:42,changePct:1.5,asOf:"2026-07-16T20:00:00Z",cached:true});
       if(url.includes("/v1/fx?"))return Response.json({base:"USD",rates:{USD:1,CNY:7.2,HKD:7.8},asOf:"2026-07-16T00:00:00Z",source:"fixture"});
       return new Response(null,{status:404});
     });
@@ -31,8 +31,8 @@ describe("market data providers",()=>{
     const fetcher=vi.fn(async(input:string|URL)=>{
       const url=String(input);
       if(url.endsWith("/v1/capabilities")||url.includes("/v1/fx?"))return new Response(null,{status:404});
-      if(url.endsWith("/v1/quotes/CNY%3DX?provider=yahoo&refresh=true"))return Response.json({symbol:"CNY=X",price:7.1,quote_at:"2026-07-16T00:00:00Z",source:"legacy"});
-      if(url.endsWith("/v1/quotes/HKD%3DX?provider=yahoo&refresh=true"))return Response.json({symbol:"HKD=X",price:7.8,quote_at:"2026-07-16T00:00:00Z",source:"legacy"});
+      if(url.endsWith("/v1/quotes/CNY%3DX?provider=longport&refresh=true"))return Response.json({symbol:"CNY=X",price:7.1,quote_at:"2026-07-16T00:00:00Z",source:"legacy"});
+      if(url.endsWith("/v1/quotes/HKD%3DX?provider=longport&refresh=true"))return Response.json({symbol:"HKD=X",price:7.8,quote_at:"2026-07-16T00:00:00Z",source:"legacy"});
       return new Response(null,{status:404});
     });
     const provider=createHttpMarketDataProvider({baseUrl:"http://legacy.test"},fetcher);
@@ -47,13 +47,17 @@ describe("market data providers",()=>{
   });
 
   it("loads multiple quotes through one provider batch request",async()=>{
-    const fetcher=vi.fn(async(input:string|URL)=>{
+    const fetcher=vi.fn(async(input:string|URL,init?:RequestInit)=>{
       const url=String(input);
       if(url.endsWith("/v1/capabilities"))return Response.json({capabilities:{quotes:true}});
-      if(url.includes("/v1/quotes?symbols="))return Response.json({count:2,items:[
+      if(url.endsWith("/v1/quotes/query")){
+        expect(init?.method).toBe("POST");
+        expect(JSON.parse(String(init?.body))).toEqual({symbols:["2400.HK","BRK-B","MISSING"],provider:"longport",refresh:true,allow_fallback:false});
+        return Response.json({count:2,items:[
         {symbol:"2400.HK",price:43.86,exchange:"XHKG",cached:false,source:"fixture"},
         {symbol:"BRK-B",price:500,exchange:"NYSE",cached:true,source:"fixture"},
-      ],errors:[{symbol:"MISSING",status:"unavailable",error:"upstream unavailable"}]});
+        ],errors:[{symbol:"MISSING",status:"unavailable",error:"upstream unavailable"}]});
+      }
       return new Response(null,{status:404});
     });
     const provider=createHttpMarketDataProvider({baseUrl:"http://provider.test"},fetcher);
@@ -63,15 +67,15 @@ describe("market data providers",()=>{
       expect.objectContaining({symbol:"BRK.B",status:"available",price:500,priceMode:"cached"}),
       expect.objectContaining({symbol:"MISSING",status:"error",error:"upstream unavailable"}),
     ]);
-    expect(fetcher.mock.calls.filter(([input])=>String(input).includes("/v1/quotes?symbols=")).length).toBe(1);
-    expect(fetcher.mock.calls.some(([input])=>String(input).includes("provider=yahoo"))).toBe(true);
+    expect(fetcher.mock.calls.filter(([input])=>String(input).endsWith("/v1/quotes/query")).length).toBe(1);
     expect(fetcher.mock.calls.some(([input])=>/\/v1\/quotes\/2400/.test(String(input)))).toBe(false);
   });
 
-  it("routes quote batches by market provider and preserves input order",async()=>{
-    const urls:string[]=[];const fetcher=vi.fn(async(input:string|URL)=>{const url=String(input);urls.push(url);if(url.endsWith("/v1/capabilities"))return Response.json({capabilities:{quotes:true}});if(url.includes("provider=tushare"))return Response.json({items:[{symbol:"600519.SH",price:1300,exchange:"XSHG",source:"tushare"}],errors:[]});if(url.includes("provider=yahoo"))return Response.json({items:[{symbol:"0700.HK",price:470,exchange:"HKG",source:"yahoo_chart"},{symbol:"MU",price:120,exchange:"NASDAQ",source:"yahoo_chart"}],errors:[]});return new Response(null,{status:404});});
+  it("uses LongPort for every market in one batch and preserves input order",async()=>{
+    const requests:Array<{url:string;init?:RequestInit}>=[];const fetcher=vi.fn(async(input:string|URL,init?:RequestInit)=>{const url=String(input);requests.push({url,init});if(url.endsWith("/v1/capabilities"))return Response.json({capabilities:{quotes:true}});if(url.endsWith("/v1/quotes/query"))return Response.json({items:[{symbol:"MU",price:120,exchange:"NASDAQ",source:"longport"},{symbol:"600519.SH",price:1300,exchange:"XSHG",source:"longport"},{symbol:"0700.HK",price:470,exchange:"HKG",source:"longport"}],errors:[]});return new Response(null,{status:404});});
     const provider=createHttpMarketDataProvider({baseUrl:"http://provider.test"},fetcher);const result=await provider.quotes?.(["0700.HK","600519.SH","MU"]);
     expect(result?.map(item=>item.symbol)).toEqual(["0700.HK","600519.SH","MU"]);expect(result?.every(item=>item.status==="available")).toBe(true);
-    expect(urls.some(url=>url.includes("symbols=600519.SH")&&url.includes("provider=tushare")&&url.includes("refresh=true"))).toBe(true);expect(urls.some(url=>url.includes("symbols=0700.HK%2CMU")&&url.includes("provider=yahoo")&&url.includes("refresh=true"))).toBe(true);
+    const batch=requests.find(item=>item.url.endsWith("/v1/quotes/query"));expect(JSON.parse(String(batch?.init?.body))).toEqual({symbols:["0700.HK","600519.SH","MU"],provider:"longport",refresh:true,allow_fallback:false});
+    expect(requests.some(item=>/provider=(tushare|yahoo)/.test(item.url))).toBe(false);
   });
 });
