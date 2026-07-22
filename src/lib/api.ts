@@ -1,6 +1,6 @@
 export type Position = { id?: string; account_id?:string|null;account_name?:string;symbol: string; name: string; quantity: number; cost_price?:number|null;costPrice?:number|null;price: number; market_value?: number; marketValue?: number; weight: number; currency: string; sector?: string };
 export type QuotePriceMode="realtime"|"cached"|"snapshot"|"saved"|"unavailable";
-export type MarketQuote = { symbol:string;status:"available"|"unavailable"|"error";price?:number;changePct?:number|null;asOf?:string;ingestedAt?:string;name?:string;exchange?:string;source?:string;priceMode?:QuotePriceMode;error?:string };
+export type MarketQuote = { symbol:string;status:"available"|"unavailable"|"error";price?:number;changePct?:number|null;asOf?:string;ingestedAt?:string;latencyMs?:number;name?:string;exchange?:string;source?:string;priceMode?:QuotePriceMode;error?:string };
 export type MarketSearchResult = { symbol:string;name:string;market:string;currency:string;price:number;changePct:number|null;source:string;asOf?:string;priceMode?:QuotePriceMode };
 export type MarketFx = { ratesPerUsd:{USD:number;CNY:number;HKD:number};asOf:string;source:string;fetchedAt:string;cached:boolean;stale:boolean };
 export type MarketCapabilities={provider:string;mode:"disabled"|"http";protocolVersion:"1.0";configured:boolean;available:boolean;capabilities:{search:boolean;quotes:boolean;history:boolean;fx:boolean;fundamentals:boolean};message:string};

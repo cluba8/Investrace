@@ -63,9 +63,9 @@ describe("market data providers",()=>{
     const provider=createHttpMarketDataProvider({baseUrl:"http://provider.test"},fetcher);
     await provider.status();
     await expect(provider.quotes?.(["2400.HK","BRK.B","MISSING"])).resolves.toEqual([
-      expect.objectContaining({symbol:"2400.HK",status:"available",price:43.86,priceMode:"realtime"}),
-      expect.objectContaining({symbol:"BRK.B",status:"available",price:500,priceMode:"cached"}),
-      expect.objectContaining({symbol:"MISSING",status:"error",error:"upstream unavailable"}),
+      expect.objectContaining({symbol:"2400.HK",status:"available",price:43.86,priceMode:"realtime",latencyMs:expect.any(Number)}),
+      expect.objectContaining({symbol:"BRK.B",status:"available",price:500,priceMode:"cached",latencyMs:expect.any(Number)}),
+      expect.objectContaining({symbol:"MISSING",status:"error",error:"upstream unavailable",latencyMs:expect.any(Number)}),
     ]);
     expect(fetcher.mock.calls.filter(([input])=>String(input).endsWith("/v1/quotes/query")).length).toBe(1);
     expect(fetcher.mock.calls.some(([input])=>/\/v1\/quotes\/2400/.test(String(input)))).toBe(false);
