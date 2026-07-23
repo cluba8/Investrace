@@ -10,6 +10,12 @@ import {
   correctionInputSchema,
   agentCashDepositInputSchema,
   cashDepositInputSchema,
+  dividendRecordInputSchema,
+  dividendForecastInputSchema,
+  dividendMarketRefreshInputSchema,
+  exposureRefreshInputSchema,
+  exposureOverrideInputSchema,
+  exposureAssignmentSchema,
   agentDraftCleanupInputSchema,
   agentExecutionInputSchema,
   agentPostTradeExecutionInputSchema,
@@ -29,6 +35,7 @@ import {
   notificationSettingsInputSchema,
   webPushSubscriptionInputSchema,
   smtpSettingsInputSchema,
+  llmSettingsInputSchema,
   portfolioInputSchema,
   reviewInputSchema,
   caseReviewInputSchema,
@@ -57,6 +64,7 @@ import { notificationRuntimeStatus, processNotificationRules, type NotificationD
 import { createMarketDataProvider, type MarketDataFx, type MarketDataProvider } from "./market-data";
 import { recognizePortfolioImage } from "./portfolio-ocr";
 import { saveSmtpSettings, smtpSettingsView } from "./smtp-config";
+import { llmSettingsView, saveLlmSettings } from "./llm-config";
 import { describeWebPushError, isExpiredPushSubscriptionError, sendWebPush, webPushRuntimeStatus } from "./web-push";
 import { ensureLocalWebPushConfiguration } from "./web-push-config";
 
@@ -188,6 +196,29 @@ export async function buildApp(options: BuildAppOptions = {}) {
     catch(error){request.log.error(error,"failed to save smtp settings");return reply.code(500).send({error:"无法写入本机 SMTP 配置文件"});}
   });
 
+  app.get("/api/llm-settings",async(request)=>({...llmSettingsView(smtpEnvironment),writable:isLocalConfigurationRequest(request.ip,request.headers["x-forwarded-for"],request.headers["x-real-ip"])}));
+
+  app.put("/api/llm-settings",async(request,reply)=>{
+    if(!isLocalConfigurationRequest(request.ip,request.headers["x-forwarded-for"],request.headers["x-real-ip"]))return reply.code(403).send({error:"LLM 设置只能在本机修改"});
+    const parsed=llmSettingsInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"LLM 设置不完整",issues:parsed.error.issues});
+    try{return {...await saveLlmSettings(parsed.data,smtpEnvPath,smtpEnvironment),writable:true};}
+    catch(error){request.log.error(error,"failed to save LLM settings");return reply.code(500).send({error:"无法写入本机 LLM 配置文件"});}
+  });
+
+  app.post("/api/llm-settings/test",async(request,reply)=>{
+    if(!isLocalConfigurationRequest(request.ip,request.headers["x-forwarded-for"],request.headers["x-real-ip"]))return reply.code(403).send({error:"LLM 连接只能在本机测试"});
+    const settings=llmSettingsView(smtpEnvironment);
+    if(!settings.configured)return reply.code(409).send({error:"请先保存 LLM Base URL 和模型"});
+    try{
+      const response=await fetch(`${settings.baseUrl}/chat/completions`,{method:"POST",headers:{"content-type":"application/json",...(smtpEnvironment.EXPOSURE_LLM_API_KEY?{authorization:`Bearer ${smtpEnvironment.EXPOSURE_LLM_API_KEY}`}:{})},body:JSON.stringify({model:settings.model,messages:[{role:"user",content:'仅回复 JSON：{\"ok\":true}'}],temperature:0,max_tokens:20}),signal:AbortSignal.timeout(settings.timeoutMs)});
+      if(!response.ok)return reply.code(409).send({error:`LLM Provider 返回 ${response.status}`});
+      const payload=await response.json() as any;
+      if(!payload.choices?.[0]?.message?.content)return reply.code(409).send({error:"LLM Provider 响应格式不兼容"});
+      return {connected:true,provider:settings.provider,model:settings.model};
+    }catch(error){return reply.code(409).send({error:`LLM 连接失败：${error instanceof Error?error.message:"未知错误"}`});}
+  });
+
   app.post("/api/notification-settings/test",async(_request,reply)=>{
     const settings=await db.select().from(schema.notificationSettings).where(eq(schema.notificationSettings.userId,owner)).limit(1).get();
     if(!settings?.email||!settings.emailEnabled)return reply.code(409).send({error:"请先保存并启用接收邮箱"});
@@ -302,6 +333,37 @@ export async function buildApp(options: BuildAppOptions = {}) {
     if(!validated.success)return reply.code(400).send({error:"现金入金信息不完整",issues:validated.error.issues});
     try{return reply.code(201).send(await recordCashDeposit(db,owner,validated.data,{clientId:"local-ui",idempotencyKey:`local-ui-${crypto.randomUUID()}`,requestHash:await sha256(stableJson(validated.data)),source:"local_ui"}));}
     catch(error){if(error instanceof ExecutionWriteError)return reply.code(error.statusCode).send({error:error.message,code:error.code});throw error;}
+  });
+
+  app.get<{Querystring:{year?:string}}>("/api/dividends",async request=>{
+    return buildDividendSummary(db,owner,Number(request.query.year)||new Date().getFullYear());
+  });
+
+  app.post("/api/dividends/refresh",async(request,reply)=>{
+    if(!isLoopbackAddress(request.ip))return reply.code(403).send({error:"股息数据只能在本机刷新"});const parsed=dividendMarketRefreshInputSchema.safeParse(request.body);if(!parsed.success)return reply.code(400).send({error:"股息刷新请求不完整",issues:parsed.error.issues});const portfolio=await currentPortfolio(db,owner);if(!portfolio)return reply.code(409).send({error:"请先建立持仓"});const held=[...new Set(portfolio.positions.filter(item=>item.quantity>0).map(item=>canonicalSymbol(item.symbol)))];const requested=parsed.data.symbols?.map(canonicalSymbol)||held;if(requested.some(symbol=>!held.includes(symbol)))return reply.code(409).send({error:"只能刷新当前持仓标的"});if(parsed.data.forceBaseline||await dividendBaselineRefreshDue(db,owner,parsed.data.year-1))await refreshDividendMarketSnapshots(db,owner,requested,parsed.data.year-1);const results=await refreshDividendMarketSnapshots(db,owner,requested,parsed.data.year);return {items:results,summary:await buildDividendSummary(db,owner,parsed.data.year)};
+  });
+
+  app.post("/api/dividends/records",async(request,reply)=>{
+    if(!isLoopbackAddress(request.ip))return reply.code(403).send({error:"股息只能在本机记录"});const parsed=dividendRecordInputSchema.safeParse(request.body);if(!parsed.success)return reply.code(400).send({error:"股息到账信息不完整",issues:parsed.error.issues});const portfolio=await currentPortfolio(db,owner);const account=portfolio?.accounts.find(item=>item.account_key===parsed.data.accountKey);if(!account)return reply.code(409).send({error:"找不到所选券商账户"});const position=account.positions.find(item=>canonicalSymbol(item.symbol)===canonicalSymbol(parsed.data.symbol));if(!position)return reply.code(409).send({error:"所选账户当前没有该持仓"});const id=crypto.randomUUID(),createdAt=new Date().toISOString();const row={id,userId:owner,...parsed.data,symbol:canonicalSymbol(parsed.data.symbol),currency:parsed.data.currency.toUpperCase(),paidAt:new Date(parsed.data.paidAt).toISOString(),createdAt};await db.insert(schema.dividendRecords).values(row).run();return reply.code(201).send(serializeDividendRecord(row));
+  });
+
+  app.post("/api/dividends/forecast-inputs",async(request,reply)=>{
+    if(!isLoopbackAddress(request.ip))return reply.code(403).send({error:"股息推算依据只能在本机记录"});const parsed=dividendForecastInputSchema.safeParse(request.body);if(!parsed.success)return reply.code(400).send({error:"股息推算依据不完整",issues:parsed.error.issues});const portfolio=await currentPortfolio(db,owner);if(!portfolio?.positions.some(item=>canonicalSymbol(item.symbol)===canonicalSymbol(parsed.data.symbol)))return reply.code(409).send({error:"当前组合中没有该持仓"});const now=new Date().toISOString(),id=crypto.randomUUID();if(parsed.data.inputType==="prior_year_baseline")await db.delete(schema.dividendForecastInputs).where(and(eq(schema.dividendForecastInputs.userId,owner),eq(schema.dividendForecastInputs.symbol,canonicalSymbol(parsed.data.symbol)),eq(schema.dividendForecastInputs.year,parsed.data.year),eq(schema.dividendForecastInputs.inputType,"prior_year_baseline"))).run();const row={id,userId:owner,...parsed.data,symbol:canonicalSymbol(parsed.data.symbol),currency:parsed.data.currency.toUpperCase(),expectedPayDate:parsed.data.inputType==="announced"?parsed.data.expectedPayDate||null:null,createdAt:now,updatedAt:now};await db.insert(schema.dividendForecastInputs).values(row).run();return reply.code(201).send(serializeDividendForecastInput(row));
+  });
+
+  app.get("/api/exposure-profiles",async()=>{
+    const rows=await db.select().from(schema.exposureProfiles).where(and(eq(schema.exposureProfiles.userId,owner),isNull(schema.exposureProfiles.supersededAt))).orderBy(schema.exposureProfiles.symbol).all();
+    return {items:rows.map(serializeExposureProfile),capability:{marketFactsConfigured:Boolean(process.env.MARKET_DATA_URL),llmConfigured:Boolean(process.env.EXPOSURE_LLM_BASE_URL&&process.env.EXPOSURE_LLM_MODEL),llmProvider:process.env.EXPOSURE_LLM_PROVIDER||"OpenAI-compatible",llmModel:process.env.EXPOSURE_LLM_MODEL||null,promptVersion:"exposure-v1"}};
+  });
+
+  app.post("/api/exposure-profiles/refresh",async(request,reply)=>{
+    if(!isLoopbackAddress(request.ip))return reply.code(403).send({error:"暴露分类只能在本机刷新"});const parsed=exposureRefreshInputSchema.safeParse(request.body);if(!parsed.success)return reply.code(400).send({error:"暴露分类请求不完整",issues:parsed.error.issues});
+    const portfolio=await currentPortfolio(db,owner);const held=new Set((portfolio?.positions||[]).map(item=>canonicalSymbol(item.symbol)));const symbols=[...new Set(parsed.data.symbols.map(canonicalSymbol))];if(symbols.some(symbol=>!held.has(symbol)))return reply.code(409).send({error:"只能刷新当前持仓标的"});
+    try{const items=[];for(const symbol of symbols)items.push(await refreshExposureProfile(db,owner,symbol,portfolio!,parsed.data.useLlm));return {items};}catch(error){if(error instanceof ExecutionWriteError)return reply.code(error.statusCode).send({error:error.message,code:error.code});throw error;}
+  });
+
+  app.put<{Params:{symbol:string}}>("/api/exposure-profiles/:symbol",async(request,reply)=>{
+    if(!isLoopbackAddress(request.ip))return reply.code(403).send({error:"暴露分类只能在本机修改"});const parsed=exposureOverrideInputSchema.safeParse(request.body);if(!parsed.success)return reply.code(400).send({error:"暴露分类不完整",issues:parsed.error.issues});const symbol=canonicalSymbol(request.params.symbol);const current=await db.select().from(schema.exposureProfiles).where(and(eq(schema.exposureProfiles.userId,owner),eq(schema.exposureProfiles.symbol,symbol),isNull(schema.exposureProfiles.supersededAt))).limit(1).get();const now=new Date().toISOString();const assignments=parsed.data.assignments.map(item=>({...item,source:"manual" as const,confidence:1}));const row={id:crypto.randomUUID(),userId:owner,symbol,status:"available",factsStatus:current?.factsStatus||"unavailable",factsJson:current?.factsJson||"{}",assignmentsJson:JSON.stringify(assignments),sourceSummary:"人工覆盖",model:null,promptVersion:null,asOf:now,supersededAt:null,createdAt:now};db.transaction(tx=>{if(current)tx.update(schema.exposureProfiles).set({supersededAt:now}).where(eq(schema.exposureProfiles.id,current.id)).run();tx.insert(schema.exposureProfiles).values(row).run();});return serializeExposureProfile(row);
   });
 
   app.get<{Params:{id:string}}>("/api/investment-cases/:id",async(request,reply)=>{
@@ -712,6 +774,39 @@ export async function buildApp(options: BuildAppOptions = {}) {
 
   app.get("/api/portfolio/history",async()=>({items:await snapshotHistory(db,owner)}));
 
+  app.post("/api/portfolio/history/overwrite",async(request,reply)=>{
+    if(!isLoopbackAddress(request.ip))return reply.code(403).send({error:"历史快照修正只能在本机执行"});
+    const body=request.body as Record<string,unknown>|null;
+    const sourceSnapshotId=String(body?.sourceSnapshotId||"");
+    const createAt=String(body?.createAt||"");
+    const confirmed=Boolean((body?.confirmation as Record<string,unknown>|undefined)?.overwrite);
+    if(!sourceSnapshotId||!/^\d{4}-\d{2}-\d{2}T/.test(createAt)||!confirmed)return reply.code(400).send({error:"历史快照修正参数不完整或未确认强制覆盖"});
+    const source=await snapshotById(db,sourceSnapshotId,owner);
+    if(!source)return reply.code(404).send({error:"作为模板的历史快照不存在"});
+    if(createAt>=source.created_at)return reply.code(400).send({error:"新增历史快照时间必须早于模板快照"});
+    const existing=await db.select().from(schema.portfolioSnapshots).where(eq(schema.portfolioSnapshots.userId,owner)).all();
+    if(existing.some(item=>item.createdAt===createAt))return reply.code(409).send({error:"指定时间已经存在历史快照"});
+    const targetIds=existing.filter(item=>item.createdAt<source.created_at).map(item=>item.id);
+    const createdSnapshotId=crypto.randomUUID();
+    const cloneInto=(tx:AppDatabase,snapshotId:string,createdAt:string,sourceLabel:string)=>{
+      tx.update(schema.portfolioSnapshots).set({totalValue:source.total_value,cashValue:source.cash_value,currency:source.currency,source:sourceLabel,createdAt}).where(and(eq(schema.portfolioSnapshots.id,snapshotId),eq(schema.portfolioSnapshots.userId,owner))).run();
+      tx.delete(schema.snapshotPositions).where(eq(schema.snapshotPositions.snapshotId,snapshotId)).run();
+      tx.delete(schema.snapshotAccounts).where(eq(schema.snapshotAccounts.snapshotId,snapshotId)).run();
+      const accountIds=new Map<string,string>();
+      for(const account of source.accounts){
+        const id=crypto.randomUUID();accountIds.set(account.id,id);
+        tx.insert(schema.snapshotAccounts).values({id,snapshotId,accountKey:account.account_key,name:account.name,cashValue:account.cash_value,cashCurrency:account.cash_currency}).run();
+      }
+      for(const position of source.positions)tx.insert(schema.snapshotPositions).values({id:crypto.randomUUID(),snapshotId,accountId:position.account_id?accountIds.get(position.account_id)||null:null,symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,marketValue:position.market_value,weight:position.weight,currency:position.currency,sector:position.sector||null}).run();
+    };
+    db.transaction(tx=>{
+      for(const target of existing.filter(item=>targetIds.includes(item.id)))cloneInto(tx,target.id,target.createdAt,"historical_correction");
+      tx.insert(schema.portfolioSnapshots).values({id:createdSnapshotId,userId:owner,totalValue:source.total_value,cashValue:source.cash_value,currency:source.currency,source:"historical_correction",createdAt:createAt}).run();
+      cloneInto(tx,createdSnapshotId,createAt,"historical_correction");
+    });
+    return reply.code(200).send({sourceSnapshotId,overwrittenSnapshotIds:targetIds,createdSnapshotId,createdAt:createAt,templateCreatedAt:source.created_at});
+  });
+
   app.post("/api/portfolio/snapshots", async (request, reply) => {
     const parsed = portfolioInputSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "组合数据不完整", issues: parsed.error.issues });
@@ -1029,7 +1124,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
   app.get("/api/export", async (_request, reply) => {
     const decisionRows = await db.select().from(schema.decisions).where(eq(schema.decisions.userId, owner)).all();
     const ids = new Set(decisionRows.map((item) => item.id));
-    const [snapshots, accounts, positions, executions, reviews, corrections, agentRequests,investmentCases,caseInstruments,caseReviews,decisionLegs,cashLedgerEntries] = await Promise.all([
+    const [snapshots, accounts, positions, executions, reviews, corrections, agentRequests,investmentCases,caseInstruments,caseReviews,decisionLegs,cashLedgerEntries,dividendRecords,dividendForecastInputs,exposureProfiles,dividendMarketSnapshots] = await Promise.all([
       db.select().from(schema.portfolioSnapshots).where(eq(schema.portfolioSnapshots.userId, owner)).all(),
       db.select().from(schema.snapshotAccounts).all(),
       db.select().from(schema.snapshotPositions).all(), db.select().from(schema.executions).all(),
@@ -1039,9 +1134,13 @@ export async function buildApp(options: BuildAppOptions = {}) {
       db.select().from(schema.caseInstruments).all(),db.select().from(schema.caseReviews).all(),
       db.select().from(schema.decisionLegs).all(),
       db.select().from(schema.cashLedgerEntries).where(eq(schema.cashLedgerEntries.userId,owner)).all(),
+      db.select().from(schema.dividendRecords).where(eq(schema.dividendRecords.userId,owner)).all(),
+      db.select().from(schema.dividendForecastInputs).where(eq(schema.dividendForecastInputs.userId,owner)).all(),
+      db.select().from(schema.exposureProfiles).where(eq(schema.exposureProfiles.userId,owner)).all(),
+      db.select().from(schema.dividendMarketSnapshots).where(eq(schema.dividendMarketSnapshots.userId,owner)).all(),
     ]);
     return reply.header("Content-Disposition", `attachment; filename="investrace-${new Date().toISOString().slice(0, 10)}.json"`)
-      .send({ exportedAt: new Date().toISOString(), version: 4, portfolioSnapshots: snapshots, snapshotAccounts: accounts, snapshotPositions: positions, investmentCases,caseInstruments:caseInstruments.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),caseReviews:caseReviews.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),decisions: decisionRows,decisionLegs:decisionLegs.filter(item=>ids.has(item.decisionId)), executions: executions.filter(item => ids.has(item.decisionId)), reviews: reviews.filter(item => ids.has(item.decisionId)), corrections: corrections.filter(item => ids.has(item.decisionId)),cashLedgerEntries, agentApiRequests: agentRequests });
+      .send({ exportedAt: new Date().toISOString(), version: 7, portfolioSnapshots: snapshots, snapshotAccounts: accounts, snapshotPositions: positions, investmentCases,caseInstruments:caseInstruments.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),caseReviews:caseReviews.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),decisions: decisionRows,decisionLegs:decisionLegs.filter(item=>ids.has(item.decisionId)), executions: executions.filter(item => ids.has(item.decisionId)), reviews: reviews.filter(item => ids.has(item.decisionId)), corrections: corrections.filter(item => ids.has(item.decisionId)),cashLedgerEntries,dividendRecords,dividendForecastInputs,dividendMarketSnapshots,exposureProfiles, agentApiRequests: agentRequests });
   });
 
   app.get<{ Params: { id: string } }>("/api/decisions/:id/export", async (request, reply) => {
@@ -1330,6 +1429,84 @@ function serializeExecution(row: typeof schema.executions.$inferSelect) {
 function serializeDecisionLeg(row:typeof schema.decisionLegs.$inferSelect){return {id:row.id,symbol:row.symbol,company:row.company,action:row.action as DecisionInput["action"],targetWeight:row.targetWeight,planPriceMin:row.planPriceMin,planPriceMax:row.planPriceMax,planQuantity:row.planQuantity,executionDeadline:row.executionDeadline,cancelConditions:row.cancelConditions,fundingLegId:row.fundingLegId};}
 
 function serializeCashLedgerEntry(row:typeof schema.cashLedgerEntries.$inferSelect){return {id:row.id,accountKey:row.accountKey,type:row.entryType,amount:row.amount,currency:row.currency,occurredAt:row.occurredAt,note:row.note,reference:row.reference,source:row.source,reversalOfId:row.reversalOfId,portfolioBeforeSnapshotId:row.portfolioBeforeSnapshotId,portfolioSnapshotId:row.portfolioSnapshotId,auditRequestId:row.auditRequestId,createdAt:row.createdAt};}
+function serializeDividendRecord(row:typeof schema.dividendRecords.$inferSelect){return {id:row.id,accountKey:row.accountKey,symbol:row.symbol,company:row.company,shares:row.shares,grossAmount:row.grossAmount,taxAmount:row.taxAmount,netAmount:row.netAmount,currency:row.currency,paidAt:row.paidAt,note:row.note,createdAt:row.createdAt};}
+function serializeDividendForecastInput(row:typeof schema.dividendForecastInputs.$inferSelect){return {id:row.id,symbol:row.symbol,company:row.company,year:row.year,inputType:row.inputType,amountPerShare:row.amountPerShare,currency:row.currency,expectedPayDate:row.expectedPayDate,sourceNote:row.sourceNote,createdAt:row.createdAt,updatedAt:row.updatedAt};}
+async function refreshDividendMarketSnapshot(db:AppDatabase,owner:string,symbol:string,year:number){
+  const base=String(process.env.MARKET_DATA_URL||"").replace(/\/$/,"");const existing=await db.select().from(schema.dividendMarketSnapshots).where(and(eq(schema.dividendMarketSnapshots.userId,owner),eq(schema.dividendMarketSnapshots.symbol,symbol),eq(schema.dividendMarketSnapshots.fiscalYear,year))).limit(1).get();if(!base)return {symbol,year,status:"unavailable",error:"market_data_url_not_configured",cached:Boolean(existing)};
+  try{const response=await fetch(`${base}/v1/dividends/${encodeURIComponent(symbol)}?fiscal_year=${year}`,{headers:{...(process.env.MARKET_DATA_TOKEN?{authorization:`Bearer ${process.env.MARKET_DATA_TOKEN}`}:{})},signal:AbortSignal.timeout(Number(process.env.MARKET_DATA_TIMEOUT_MS||8000))});if(!response.ok)return {symbol,year,status:"unavailable",error:`http_${response.status}`,cached:Boolean(existing)};const payload=await response.json() as Record<string,unknown>;return saveDividendMarketSnapshot(db,owner,symbol,year,payload,"available",existing?.id);}catch(error){return {symbol,year,status:"unavailable",error:error instanceof Error?error.name:"source_unavailable",cached:Boolean(existing)};}
+}
+async function refreshDividendMarketSnapshots(db:AppDatabase,owner:string,symbols:string[],year:number){
+  if(!symbols.length)return [];
+  const base=String(process.env.MARKET_DATA_URL||"").replace(/\/$/,"");
+  if(!base)return symbols.map(symbol=>({symbol,year,status:"unavailable",error:"market_data_url_not_configured",cached:false}));
+  const existingRows=await db.select().from(schema.dividendMarketSnapshots).where(and(eq(schema.dividendMarketSnapshots.userId,owner),eq(schema.dividendMarketSnapshots.fiscalYear,year),inArray(schema.dividendMarketSnapshots.symbol,symbols))).all();
+  const existingBySymbol=new Map(existingRows.map(row=>[canonicalSymbol(row.symbol),row]));
+  try{
+    const response=await fetch(`${base}/v1/dividends/query`,{method:"POST",headers:{"content-type":"application/json",...(process.env.MARKET_DATA_TOKEN?{authorization:`Bearer ${process.env.MARKET_DATA_TOKEN}`}:{})},body:JSON.stringify({symbols,fiscal_year:year}),signal:AbortSignal.timeout(Number(process.env.MARKET_DATA_BATCH_TIMEOUT_MS||25000))});
+    if(response.status===404||response.status===405)return Promise.all(symbols.map(symbol=>refreshDividendMarketSnapshot(db,owner,symbol,year)));
+    if(!response.ok)return symbols.map(symbol=>({symbol,year,status:"unavailable",error:`http_${response.status}`,cached:existingBySymbol.has(symbol)}));
+    const payload=await response.json() as {items?:Array<{requested_symbol?:unknown;symbol?:unknown;status?:unknown;error?:unknown;data?:unknown}>};
+    const items=Array.isArray(payload.items)?payload.items:[];
+    const results=[];
+    for(let index=0;index<symbols.length;index++){
+      const symbol=symbols[index],item=items[index],existing=existingBySymbol.get(symbol);
+      if(!item||canonicalSymbol(String(item.requested_symbol||symbol))!==symbol){results.push({symbol,year,status:"unavailable",error:"batch_response_mismatch",cached:Boolean(existing)});continue;}
+      const remoteStatus=String(item.status||"unavailable");
+      if(item.data&&typeof item.data==="object"&&!Array.isArray(item.data))results.push(await saveDividendMarketSnapshot(db,owner,symbol,year,item.data as Record<string,unknown>,remoteStatus,existing?.id));
+      else results.push({symbol,year,status:remoteStatus,error:item.error?String(item.error):undefined,cached:Boolean(existing)});
+    }
+    return results;
+  }catch(error){
+    return symbols.map(symbol=>({symbol,year,status:"unavailable",error:error instanceof Error?error.name:"source_unavailable",cached:existingBySymbol.has(symbol)}));
+  }
+}
+async function dividendBaselineRefreshDue(db:AppDatabase,owner:string,year:number){
+  const latest=await db.select({fetchedAt:schema.dividendMarketSnapshots.fetchedAt}).from(schema.dividendMarketSnapshots).where(and(eq(schema.dividendMarketSnapshots.userId,owner),eq(schema.dividendMarketSnapshots.fiscalYear,year))).orderBy(desc(schema.dividendMarketSnapshots.fetchedAt)).limit(1).get();return !latest||Date.now()-new Date(latest.fetchedAt).getTime()>24*60*60*1000;
+}
+async function saveDividendMarketSnapshot(db:AppDatabase,owner:string,symbol:string,year:number,payload:Record<string,unknown>,status:string,existingId?:string){
+  const now=new Date().toISOString();const row={id:existingId||crypto.randomUUID(),userId:owner,symbol,fiscalYear:year,status,payloadJson:JSON.stringify(payload),source:"marketcow",fetchedAt:now};await db.insert(schema.dividendMarketSnapshots).values(row).onConflictDoUpdate({target:[schema.dividendMarketSnapshots.userId,schema.dividendMarketSnapshots.symbol,schema.dividendMarketSnapshots.fiscalYear],set:{status:row.status,payloadJson:row.payloadJson,source:row.source,fetchedAt:row.fetchedAt}}).run();return {symbol,year,status,fetchedAt:now,announcedCount:Number(payload.announced_count||0)};
+}
+async function buildDividendSummary(db:AppDatabase,owner:string,year:number){
+  const today=new Date().toISOString().slice(0,10);const [portfolio,records,inputs,snapshots]=await Promise.all([currentPortfolio(db,owner),db.select().from(schema.dividendRecords).where(eq(schema.dividendRecords.userId,owner)).orderBy(desc(schema.dividendRecords.paidAt)).all(),db.select().from(schema.dividendForecastInputs).where(and(eq(schema.dividendForecastInputs.userId,owner),eq(schema.dividendForecastInputs.year,year))).orderBy(schema.dividendForecastInputs.symbol).all(),db.select().from(schema.dividendMarketSnapshots).where(and(eq(schema.dividendMarketSnapshots.userId,owner),inArray(schema.dividendMarketSnapshots.fiscalYear,[year-1,year]))).all()]);
+  const holdings=new Map<string,{symbol:string;company:string;quantity:number;currency:string;accounts:Array<{accountKey:string;name:string;quantity:number}>}>();for(const account of portfolio?.accounts||[])for(const position of account.positions||[]){const symbol=canonicalSymbol(position.symbol),quantity=Number(position.quantity||0);if(quantity<=0)continue;const current=holdings.get(symbol)||{symbol:position.symbol,company:position.name,quantity:0,currency:position.currency,accounts:[]};current.quantity+=quantity;current.accounts.push({accountKey:account.account_key,name:account.name,quantity});holdings.set(symbol,current);}
+  const historySnapshots=await db.select().from(schema.portfolioSnapshots).where(eq(schema.portfolioSnapshots.userId,owner)).orderBy(schema.portfolioSnapshots.createdAt).all();const historySnapshotIds=historySnapshots.map(item=>item.id);const historyPositions=historySnapshotIds.length?await db.select().from(schema.snapshotPositions).where(inArray(schema.snapshotPositions.snapshotId,historySnapshotIds)).all():[];
+  const projections=[...holdings.values()].map(holding=>{const symbol=canonicalSymbol(holding.symbol),manual=inputs.filter(item=>canonicalSymbol(item.symbol)===symbol),snapshot=snapshots.find(item=>canonicalSymbol(item.symbol)===symbol&&item.fiscalYear===year),priorSnapshot=snapshots.find(item=>canonicalSymbol(item.symbol)===symbol&&item.fiscalYear===year-1),payload=snapshot?parseJsonObject(snapshot.payloadJson):{},priorPayload=priorSnapshot?parseJsonObject(priorSnapshot.payloadJson):{};const remoteRows=(Array.isArray(payload.announcements)?payload.announcements:[]).filter((item:any)=>item.event_status!=="cancelled");const remoteAnnouncements=remoteRows.map((item:any)=>({id:String(item.dividend_id||""),symbol,company:holding.company,year,amountPerShare:Number(item.amount_per_share),currency:String(item.currency||holding.currency).toUpperCase(),expectedPayDate:item.expected_payment_date?String(item.expected_payment_date):null,announcementDate:item.announcement_date?String(item.announcement_date):null,sourceNote:String(item.source_name||item.source_type||"MarketCow"),sourceType:String(item.source_type||""),sourceUrl:String(item.source_url||""),sourceDocumentId:String(item.source_document_id||""),confirmationStatus:item.confirmation_status==="confirmed"?"confirmed" as const:"unverified" as const,origin:"marketcow" as const}));const remoteKeys=new Set(remoteAnnouncements.map((item:any)=>dividendEventKey(item.amountPerShare,item.currency,item.expectedPayDate)));const manualAnnouncements=manual.filter(item=>item.inputType==="announced"&&!remoteKeys.has(dividendEventKey(item.amountPerShare,item.currency,item.expectedPayDate))).map(item=>({...serializeDividendForecastInput(item),announcementDate:null,sourceType:"manual",sourceUrl:"",sourceDocumentId:"",confirmationStatus:"manual" as const,origin:"manual" as const}));const announcements=[...remoteAnnouncements,...manualAnnouncements];const preferredCurrency=remoteAnnouncements[0]?.currency||String((payload.previous_complete_year as any)?.currency||priorPayload.currency||"")||manual[0]?.currency||holding.currency;const sameCurrency=announcements.filter(item=>item.currency===preferredCurrency);const announcedYearDps=sameCurrency.reduce((sum,item)=>sum+item.amountPerShare,0);const remainingAnnouncements=sameCurrency.filter(item=>Boolean(item.expectedPayDate)&&String(item.expectedPayDate)>=today&&String(item.expectedPayDate)<=`${year}-12-30`);const confirmedDps=remainingAnnouncements.reduce((sum,item)=>sum+item.amountPerShare,0);const remoteBaseline=Number((payload.previous_complete_year as any)?.confirmed_amount_per_share_total||priorPayload.amount_per_share_total||priorPayload.confirmed_amount_per_share_total||0);const manualBaseline=manual.find(item=>item.inputType==="prior_year_baseline"&&item.currency===preferredCurrency);const baselineDps=remoteBaseline>0?remoteBaseline:manualBaseline?.amountPerShare||0;const estimatedDps=Math.max(0,baselineDps-announcedYearDps);const unverified=remoteAnnouncements.filter((item:any)=>item.confirmationStatus==="unverified");return {...holding,year,currency:preferredCurrency,confirmedAmount:roundCurrency(holding.quantity*confirmedDps),estimatedAmount:roundCurrency(holding.quantity*estimatedDps),announcedYearAmount:roundCurrency(holding.quantity*announcedYearDps),totalRemainingAmount:roundCurrency(holding.quantity*(confirmedDps+estimatedDps)),confirmedDps:roundDecimal(confirmedDps),estimatedDps:roundDecimal(estimatedDps),baselineDps:baselineDps||null,hasBaseline:baselineDps>0,baselineOrigin:remoteBaseline>0?"marketcow":manualBaseline?"manual":null,announcements,unverifiedAnnouncementCount:unverified.length,marketDataStatus:snapshot?.status||"not_refreshed",marketDataFetchedAt:snapshot?.fetchedAt||null};});
+  const projectionsWithActual=projections.map(projection=>{const recorded=records.filter(item=>canonicalSymbol(item.symbol)===canonicalSymbol(projection.symbol)&&item.paidAt.slice(0,4)===String(year)&&item.currency===projection.currency);if(recorded.length)return {...projection,actualAmount:roundCurrency(recorded.reduce((sum,item)=>sum+item.netAmount,0)),actualStatus:"recorded" as const,actualNote:"按已记录的券商实际到账净额汇总"};const dividendSnapshot=snapshots.find(item=>canonicalSymbol(item.symbol)===canonicalSymbol(projection.symbol)&&item.fiscalYear===year),payload=dividendSnapshot?parseJsonObject(dividendSnapshot.payloadJson):{},paidEvents=(Array.isArray(payload.announcements)?payload.announcements:[]).filter((item:any)=>item.event_status!=="cancelled"&&String(item.payment_date||"").slice(0,4)===String(year)&&String(item.payment_date)<=today&&String(item.currency||projection.currency).toUpperCase()===projection.currency);if(!paidEvents.length){if(!dividendSnapshot||!["available","fresh"].includes(dividendSnapshot.status))return {...projection,actualAmount:null,actualStatus:"market_data_unavailable" as const,actualNote:"股息事件数据不完整，无法判断今年实际入账"};return {...projection,actualAmount:0,actualStatus:"no_paid_events" as const,actualNote:"今年尚无已派发事件"};}let amount=0;for(const event of paidEvents as any[]){const recordDate=String(event.record_date||"");if(!recordDate)return {...projection,actualAmount:null,actualStatus:"missing_record_date" as const,actualNote:"缺少股权登记日，无法计算"};const eligible=[...historySnapshots].reverse().find(item=>item.createdAt.slice(0,10)<=recordDate);if(!eligible)return {...projection,actualAmount:null,actualStatus:"insufficient_history" as const,actualNote:`最早持仓快照晚于登记日 ${recordDate}`};const quantity=historyPositions.filter(item=>item.snapshotId===eligible.id&&canonicalSymbol(item.symbol)===canonicalSymbol(projection.symbol)).reduce((sum,item)=>sum+item.quantity,0);amount+=quantity*Number(event.amount_per_share||0);}return {...projection,actualAmount:roundCurrency(amount),actualStatus:"calculated" as const,actualNote:"按股权登记日历史持仓计算，税费暂按 0"};});
+  const projectionsWithAnnualEstimate=projectionsWithActual.map(item=>{const knownCash=(item.actualAmount??0)+item.confirmedAmount;const baselineCash=item.quantity*(item.baselineDps||0);return {...item,annualEstimatedAmount:roundCurrency(Math.max(knownCash,baselineCash,item.announcedYearAmount))};});
+  return {year,asOf:today,estimateThrough:`${year}-12-30`,records:records.map(serializeDividendRecord),inputs:inputs.map(serializeDividendForecastInput),projections:projectionsWithAnnualEstimate,marketDataConfigured:Boolean(process.env.MARKET_DATA_URL),actualByCurrency:sumAmountsByCurrency(projectionsWithAnnualEstimate.filter(item=>item.actualAmount!=null).map(item=>({currency:item.currency,amount:Number(item.actualAmount)}))),confirmedByCurrency:sumAmountsByCurrency(projectionsWithAnnualEstimate.map(item=>({currency:item.currency,amount:item.confirmedAmount}))),estimatedByCurrency:sumAmountsByCurrency(projectionsWithAnnualEstimate.map(item=>({currency:item.currency,amount:item.estimatedAmount}))),annualEstimatedByCurrency:sumAmountsByCurrency(projectionsWithAnnualEstimate.map(item=>({currency:item.currency,amount:item.annualEstimatedAmount})))};
+}
+function dividendEventKey(amount:number,currency:string,paymentDate:string|null|undefined){return `${roundDecimal(amount)}|${currency.toUpperCase()}|${paymentDate||""}`;}
+function sumAmountsByCurrency(items:Array<{currency:string;amount:number}>){return items.reduce<Record<string,number>>((totals,item)=>{totals[item.currency]=(totals[item.currency]||0)+item.amount;return totals;},{});}
+function roundCurrency(value:number){return Math.round((value+Number.EPSILON)*100)/100;}
+function roundDecimal(value:number){return Math.round((value+Number.EPSILON)*1_000_000)/1_000_000;}
+type ExposureAssignment={dimension:"asset_class"|"market"|"industry"|"theme"|"factor"|"currency";label:string;weight:number;source:"market_fact"|"lookthrough"|"llm"|"manual";confidence:number;evidence:string[]};
+function serializeExposureProfile(row:typeof schema.exposureProfiles.$inferSelect){return {id:row.id,symbol:row.symbol,status:row.status,factsStatus:row.factsStatus,facts:parseJsonObject(row.factsJson),assignments:parseJsonArray(row.assignmentsJson),sourceSummary:row.sourceSummary,model:row.model,promptVersion:row.promptVersion,asOf:row.asOf,createdAt:row.createdAt};}
+async function refreshExposureProfile(db:AppDatabase,owner:string,symbol:string,portfolio:NonNullable<Awaited<ReturnType<typeof currentPortfolio>>>,useLlm:boolean){
+  const facts=await fetchExposureFacts(symbol);const position=portfolio.positions.find(item=>canonicalSymbol(item.symbol)===symbol);let assignments=await deterministicExposureAssignments(facts,position);let sourceSummary=facts.status==="available"?"MarketCow 事实":"MarketCow 暂无已验证事实";
+  let model:string|null=null,promptVersion:string|null=null;
+  if(useLlm){const inferred=await inferExposureWithLlm(symbol,position?.name||symbol,facts);assignments=mergeExposureAssignments(assignments,inferred.assignments);model=inferred.model;promptVersion="exposure-v1";sourceSummary+=` + ${inferred.provider}`;}
+  if(!assignments.some(item=>item.dimension==="industry")&&position?.sector)assignments.push({dimension:"industry",label:position.sector,weight:100,source:"manual",confidence:1,evidence:["当前持仓手工行业字段"]});
+  const parsed=assignments.map(item=>exposureAssignmentSchema.parse(item));const now=new Date().toISOString();const current=await db.select().from(schema.exposureProfiles).where(and(eq(schema.exposureProfiles.userId,owner),eq(schema.exposureProfiles.symbol,symbol),isNull(schema.exposureProfiles.supersededAt))).limit(1).get();const row={id:crypto.randomUUID(),userId:owner,symbol,status:parsed.length?"available":"unavailable",factsStatus:String(facts.status||"unavailable"),factsJson:JSON.stringify(facts),assignmentsJson:JSON.stringify(parsed),sourceSummary,model,promptVersion,asOf:String(facts.as_of||now),supersededAt:null,createdAt:now};db.transaction(tx=>{if(current)tx.update(schema.exposureProfiles).set({supersededAt:now}).where(eq(schema.exposureProfiles.id,current.id)).run();tx.insert(schema.exposureProfiles).values(row).run();});return serializeExposureProfile(row);
+}
+async function fetchExposureFacts(symbol:string){
+  const base=String(process.env.MARKET_DATA_URL||"").replace(/\/$/,"");if(!base)return {schema:"marketcow.exposure-facts.v1",status:"unavailable",symbol,reason:"market_data_url_not_configured"};
+  try{const response=await fetch(`${base}/v1/exposure-facts/${encodeURIComponent(symbol)}`,{headers:{...(process.env.MARKET_DATA_TOKEN?{authorization:`Bearer ${process.env.MARKET_DATA_TOKEN}`}:{})},signal:AbortSignal.timeout(Number(process.env.MARKET_DATA_TIMEOUT_MS||8000))});if(!response.ok)return {schema:"marketcow.exposure-facts.v1",status:"unavailable",symbol,reason:`http_${response.status}`};return await response.json() as Record<string,unknown>;}catch(error){return {schema:"marketcow.exposure-facts.v1",status:"unavailable",symbol,reason:error instanceof Error?error.name:"source_unavailable"};}
+}
+async function deterministicExposureAssignments(facts:Record<string,unknown>,position:any):Promise<ExposureAssignment[]>{
+  const assignments:ExposureAssignment[]=[];const assetType=String(facts.asset_type||"unknown");const assetLabels:Record<string,string>={equity:"股票",etf:"ETF",fund:"基金",bond:"债券",reit:"REIT",commodity:"商品"};if(assetLabels[assetType])assignments.push({dimension:"asset_class",label:assetLabels[assetType],weight:100,source:"market_fact",confidence:.95,evidence:["MarketCow asset_type"]});
+  const market=String(facts.listing_market||"");const marketLabels:Record<string,string>={CN:"A股",HK:"港股",US:"美股"};if(marketLabels[market])assignments.push({dimension:"market",label:marketLabels[market],weight:100,source:"market_fact",confidence:.98,evidence:["MarketCow listing_market"]});
+  const currency=String(facts.currency||position?.currency||"").toUpperCase();if(currency)assignments.push({dimension:"currency",label:currency,weight:100,source:facts.currency?"market_fact":"manual",confidence:facts.currency?0.95:1,evidence:[facts.currency?"MarketCow currency":"当前持仓币种"]});
+  const classifications=Array.isArray(facts.classifications)?facts.classifications as Array<Record<string,unknown>>:[];if(classifications[0]?.value)assignments.push({dimension:"industry",label:String(classifications[0].value),weight:100,source:"market_fact",confidence:.85,evidence:[`MarketCow ${String(classifications[0].scheme||"classification")}`]});
+  const holdings=facts.holdings as Record<string,unknown>|undefined;if((assetType==="etf"||assetType==="fund")&&holdings?.status==="available"&&Array.isArray(holdings.constituents)){const industryWeights=new Map<string,number>();for(const constituent of (holdings.constituents as Array<Record<string,unknown>>).slice(0,100)){const weight=Number(constituent.weight||0)*100;if(!(weight>0))continue;const child=await fetchExposureFacts(String(constituent.symbol||""));const classification=(Array.isArray(child.classifications)?child.classifications[0]:null) as Record<string,unknown>|null;if(classification?.value)industryWeights.set(String(classification.value),(industryWeights.get(String(classification.value))||0)+weight);}for(const [label,weight] of industryWeights)assignments.push({dimension:"industry",label,weight:roundDecimal(weight),source:"lookthrough",confidence:.9,evidence:[`ETF 成分穿透 · ${String(holdings.as_of||"日期未知")}`]});}
+  return assignments;
+}
+async function inferExposureWithLlm(symbol:string,name:string,facts:Record<string,unknown>){
+  const base=String(process.env.EXPOSURE_LLM_BASE_URL||"").replace(/\/$/,""),model=String(process.env.EXPOSURE_LLM_MODEL||"");if(!base||!model)throw new ExecutionWriteError("尚未配置暴露分类 LLM Provider",409,"exposure_llm_not_configured");
+  const prompt=`你是投资组合暴露分类器。只能依据给定事实，不得补造。为 ${name} (${symbol}) 输出 JSON 数组，每项字段为 dimension(theme|factor|industry)、label、weight(0-100)、confidence(0-1)、evidence(字符串数组)。同一 dimension 的 weight 总和不得超过100；事实不足则不输出。事实：${JSON.stringify(facts)}`;
+  const response=await fetch(`${base}/chat/completions`,{method:"POST",headers:{"content-type":"application/json",...(process.env.EXPOSURE_LLM_API_KEY?{authorization:`Bearer ${process.env.EXPOSURE_LLM_API_KEY}`}:{})},body:JSON.stringify({model,messages:[{role:"system",content:"仅输出有效 JSON，不要 Markdown。动态概念必须有材料证据，并降低不确定判断的置信度。"},{role:"user",content:prompt}],temperature:0}),signal:AbortSignal.timeout(Number(process.env.EXPOSURE_LLM_TIMEOUT_MS||30000))});if(!response.ok)throw new ExecutionWriteError(`LLM Provider 返回 ${response.status}`,409,"exposure_llm_failed");const payload=await response.json() as any;const text=String(payload.choices?.[0]?.message?.content||"").replace(/^```json\s*|```$/g,"").trim();const rows=parseJsonArray(text).map(item=>exposureAssignmentSchema.parse({...item,source:"llm"})) as ExposureAssignment[];return {assignments:rows,model,provider:process.env.EXPOSURE_LLM_PROVIDER||"OpenAI-compatible"};}
+function mergeExposureAssignments(base:ExposureAssignment[],inferred:ExposureAssignment[]){const protectedDimensions=new Set(["asset_class","market","currency"]);return [...base,...inferred.filter(item=>!protectedDimensions.has(item.dimension)&&!base.some(existing=>existing.dimension===item.dimension&&existing.label===item.label))];}
+function parseJsonObject(value:string){try{const parsed=JSON.parse(value);return parsed&&typeof parsed==="object"&&!Array.isArray(parsed)?parsed:{};}catch{return {};}}
+function parseJsonArray(value:string){try{const parsed=JSON.parse(value);return Array.isArray(parsed)?parsed:[];}catch{return [];}}
 
 function serializeReview(row: typeof schema.reviews.$inferSelect) {
   return {

@@ -259,6 +259,76 @@ export const cashLedgerEntries = sqliteTable("cash_ledger_entries", {
   index("cash_ledger_user_account_occurred_idx").on(table.userId, table.accountKey, table.occurredAt),
 ]);
 
+export const dividendRecords = sqliteTable("dividend_records", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  accountKey: text("account_key").notNull(),
+  symbol: text("symbol").notNull(),
+  company: text("company").notNull(),
+  shares: real("shares").notNull(),
+  grossAmount: real("gross_amount").notNull(),
+  taxAmount: real("tax_amount").notNull().default(0),
+  netAmount: real("net_amount").notNull(),
+  currency: text("currency").notNull(),
+  paidAt: text("paid_at").notNull(),
+  note: text("note").notNull().default(""),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("dividend_records_user_paid_idx").on(table.userId, table.paidAt),
+  index("dividend_records_symbol_idx").on(table.userId, table.symbol),
+]);
+
+export const dividendForecastInputs = sqliteTable("dividend_forecast_inputs", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  symbol: text("symbol").notNull(),
+  company: text("company").notNull(),
+  year: integer("year").notNull(),
+  inputType: text("input_type").notNull(),
+  amountPerShare: real("amount_per_share").notNull(),
+  currency: text("currency").notNull(),
+  expectedPayDate: text("expected_pay_date"),
+  sourceNote: text("source_note").notNull().default(""),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("dividend_forecast_user_year_idx").on(table.userId, table.year),
+  index("dividend_forecast_symbol_idx").on(table.userId, table.symbol),
+]);
+
+export const dividendMarketSnapshots = sqliteTable("dividend_market_snapshots", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  symbol: text("symbol").notNull(),
+  fiscalYear: integer("fiscal_year").notNull(),
+  status: text("status").notNull(),
+  payloadJson: text("payload_json").notNull(),
+  source: text("source").notNull(),
+  fetchedAt: text("fetched_at").notNull(),
+}, (table) => [
+  uniqueIndex("dividend_market_snapshot_unique_idx").on(table.userId, table.symbol, table.fiscalYear),
+  index("dividend_market_snapshot_fetched_idx").on(table.userId, table.fetchedAt),
+]);
+
+export const exposureProfiles = sqliteTable("exposure_profiles", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  symbol: text("symbol").notNull(),
+  status: text("status").notNull(),
+  factsStatus: text("facts_status").notNull(),
+  factsJson: text("facts_json").notNull(),
+  assignmentsJson: text("assignments_json").notNull(),
+  sourceSummary: text("source_summary").notNull(),
+  model: text("model"),
+  promptVersion: text("prompt_version"),
+  asOf: text("as_of").notNull(),
+  supersededAt: text("superseded_at"),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("exposure_profiles_user_symbol_idx").on(table.userId, table.symbol, table.createdAt),
+  index("exposure_profiles_current_idx").on(table.userId, table.supersededAt),
+]);
+
 export const agentAccessTokens = sqliteTable("agent_access_tokens", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull(),

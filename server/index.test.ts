@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { buildApp, marketQuoteMatches, mergeMarketSearchResults, searchSymbolCandidate } from "./index";
 import {createDisabledMarketDataProvider} from "./market-data";
 
@@ -66,6 +67,41 @@ const completeDecision = {
 };
 
 describe("Investrace API", () => {
+  it("records actual dividends and separates announced from baseline estimates",async()=>{
+    const app=await testApp();const year=new Date().getFullYear();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"broker-a",name:"券商A",cashValue:0,cashCurrency:"CNY",positions:[{symbol:"510880.SS",name:"红利ETF",quantity:1000,price:3,currency:"CNY"}]}]}});
+    expect((await app.inject({method:"POST",url:"/api/dividends/forecast-inputs",payload:{symbol:"510880.SS",company:"红利ETF",year,inputType:"prior_year_baseline",amountPerShare:0.2,currency:"CNY",sourceNote:"去年全年"}})).statusCode).toBe(201);
+    expect((await app.inject({method:"POST",url:"/api/dividends/forecast-inputs",payload:{symbol:"510880.SS",company:"红利ETF",year,inputType:"announced",amountPerShare:0.08,currency:"CNY",expectedPayDate:`${year}-12-20`,sourceNote:"基金公告"}})).statusCode).toBe(201);
+    expect((await app.inject({method:"POST",url:"/api/dividends/records",payload:{accountKey:"broker-a",symbol:"510880.SS",company:"红利ETF",shares:1000,grossAmount:50,taxAmount:0,netAmount:50,currency:"CNY",paidAt:`${year}-07-01T10:00:00+08:00`,note:"已到账"}})).statusCode).toBe(201);
+    const result=(await app.inject({method:"GET",url:`/api/dividends?year=${year}`})).json();
+    expect(result.actualByCurrency).toEqual({CNY:50});
+    expect(result.estimateThrough).toBe(`${year}-12-30`);
+    expect(result.annualEstimatedByCurrency).toEqual({CNY:200});
+    expect(result.projections[0]).toMatchObject({quantity:1000,confirmedAmount:80,estimatedAmount:120,annualEstimatedAmount:200,totalRemainingAmount:200,baselineDps:0.2});
+  });
+
+  it("refreshes confirmed MarketCow dividends and uses the previous complete year as estimate basis",async()=>{
+    const year=new Date().getFullYear();let batchRequests=0;const marketCow=createServer(async(request,response)=>{batchRequests++;const chunks=[];for await(const chunk of request)chunks.push(chunk);const body=JSON.parse(Buffer.concat(chunks).toString()) as {symbols:string[];fiscal_year:number};expect(request.method).toBe("POST");expect(request.url).toBe("/v1/dividends/query");expect(body.symbols).toEqual(["510880.SH"]);expect([year-1,year]).toContain(body.fiscal_year);const data={symbol:"510880.SH",fiscal_year:body.fiscal_year,announcements:[{dividend_id:"official",symbol:"510880.SH",fiscal_year:body.fiscal_year,amount_per_share:"0.08",currency:"CNY",announcement_date:`${year}-07-01`,expected_payment_date:`${year}-12-20`,confirmation_status:"confirmed",event_status:"active",source_type:"fund_manager",source_name:"基金管理人公告",source_url:"https://example.test/official",source_document_id:"doc-1"}],announced_count:1,amount_per_share_total:"0.08",confirmed_amount_per_share_total:"0.08",previous_complete_year:{fiscal_year:year-1,confirmed_amount_per_share_total:"0.20",currency:"CNY",is_estimate_basis:true,basis:"confirmed_announcements"}};response.setHeader("content-type","application/json");response.end(JSON.stringify({fiscal_year:body.fiscal_year,requested_count:1,completed_count:1,items:[{requested_symbol:"510880.SH",symbol:"510880.SH",status:"available",cache_status:"fresh",error:null,data}]}));});await new Promise<void>(resolve=>marketCow.listen(0,"127.0.0.1",resolve));const address=marketCow.address();const previousUrl=process.env.MARKET_DATA_URL;process.env.MARKET_DATA_URL=`http://127.0.0.1:${typeof address==="object"&&address?address.port:0}`;
+    try{const app=await testApp();await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"broker",name:"券商",cashValue:0,cashCurrency:"CNY",positions:[{symbol:"510880.SH",name:"红利ETF",quantity:1000,price:3,currency:"CNY"}]}]}});const refreshed=await app.inject({method:"POST",url:"/api/dividends/refresh",payload:{year}});expect(refreshed.statusCode).toBe(200);expect(batchRequests).toBe(2);expect(refreshed.json().summary.projections[0]).toMatchObject({confirmedAmount:80,estimatedAmount:120,annualEstimatedAmount:200,totalRemainingAmount:200,baselineOrigin:"marketcow",marketDataStatus:"available"});expect(refreshed.json().summary.projections[0].announcements[0]).toMatchObject({origin:"marketcow",confirmationStatus:"confirmed",sourceDocumentId:"doc-1"});}
+    finally{await new Promise<void>(resolve=>marketCow.close(()=>resolve()));if(previousUrl==null)delete process.env.MARKET_DATA_URL;else process.env.MARKET_DATA_URL=previousUrl;}
+  });
+
+  it("creates versioned exposure profiles and keeps LLM calls opt-in",async()=>{
+    const previousUrl=process.env.MARKET_DATA_URL;delete process.env.MARKET_DATA_URL;
+    try{
+      const app=await testApp();
+      await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:0,cashCurrency:"USD",positions:[{symbol:"MU",name:"Micron",quantity:10,price:100,currency:"USD",sector:"半导体"}]}]}});
+      const denied=await app.inject({method:"POST",url:"/api/exposure-profiles/refresh",payload:{symbols:["MU"],useLlm:true,confirmedExternal:false}});
+      expect(denied.statusCode).toBe(400);
+      const refreshed=await app.inject({method:"POST",url:"/api/exposure-profiles/refresh",payload:{symbols:["MU"],useLlm:false,confirmedExternal:false}});
+      expect(refreshed.statusCode).toBe(200);
+      expect(refreshed.json().items[0]).toMatchObject({symbol:"MU",factsStatus:"unavailable",assignments:[{dimension:"currency",label:"USD",source:"manual"},{dimension:"industry",label:"半导体",source:"manual"}]});
+      const overridden=await app.inject({method:"PUT",url:"/api/exposure-profiles/MU",payload:{assignments:[{dimension:"theme",label:"存储周期",weight:70,source:"llm",confidence:.6,evidence:["用户复核"]}]}});
+      expect(overridden.statusCode).toBe(200);
+      expect(overridden.json().assignments).toEqual([{dimension:"theme",label:"存储周期",weight:70,source:"manual",confidence:1,evidence:["用户复核"]}]);
+    }finally{if(previousUrl==null)delete process.env.MARKET_DATA_URL;else process.env.MARKET_DATA_URL=previousUrl;}
+  });
+
   it("keeps one current portfolio valuation fresh without rewriting immutable history",async()=>{
     let price=25;let available=true;
     const marketData={...createDisabledMarketDataProvider(),quote:async(symbol:string)=>available?({symbol,status:"available" as const,price,priceMode:"realtime" as const,source:"fixture",asOf:"2026-07-20T05:00:00Z"}):({symbol,status:"error" as const,priceMode:"unavailable" as const,error:"offline"})};
@@ -120,6 +156,19 @@ describe("Investrace API", () => {
       expect((await app.inject({method:"PUT",url:"/api/smtp-settings",remoteAddress:"192.168.1.20",payload:{host:"attacker.example",port:587,secure:false,from:"bad@example.com",user:"",clearPassword:true}})).statusCode).toBe(403);
       expect((await app.inject({method:"GET",url:"/api/smtp-settings",headers:{"x-forwarded-for":"192.168.1.20"}})).json()).toMatchObject({writable:false});
       expect((await app.inject({method:"PUT",url:"/api/smtp-settings",headers:{"x-forwarded-for":"192.168.1.20"},payload:{host:"attacker.example",port:587,secure:false,from:"bad@example.com",user:"",clearPassword:true}})).statusCode).toBe(403);
+    }finally{rmSync(directory,{recursive:true,force:true});}
+  });
+
+  it("configures the exposure LLM locally without returning the API key",async()=>{
+    const directory=mkdtempSync(join(tmpdir(),"investrace-llm-"));const envPath=join(directory,".env.local");const environment:NodeJS.ProcessEnv={NODE_ENV:"test"};
+    try{
+      const app=await buildApp({databasePath:":memory:",smtpEnvPath:envPath,smtpEnvironment:environment});apps.push(app);
+      expect((await app.inject({method:"GET",url:"/api/llm-settings"})).json()).toMatchObject({configured:false,apiKeyConfigured:false,writable:true});
+      const saved=await app.inject({method:"PUT",url:"/api/llm-settings",payload:{provider:"Local Gateway",baseUrl:"http://127.0.0.1:11434/v1",model:"test-model",apiKey:"local-secret",clearApiKey:false,timeoutMs:20000}});
+      expect(saved.statusCode).toBe(200);expect(saved.body).not.toContain("local-secret");expect(saved.json()).toMatchObject({provider:"Local Gateway",baseUrl:"http://127.0.0.1:11434/v1",model:"test-model",apiKeyConfigured:true,configured:true,writable:true});
+      expect(environment).toMatchObject({EXPOSURE_LLM_PROVIDER:"Local Gateway",EXPOSURE_LLM_MODEL:"test-model",EXPOSURE_LLM_API_KEY:"local-secret",EXPOSURE_LLM_TIMEOUT_MS:"20000"});
+      expect(readFileSync(envPath,"utf8")).toContain('EXPOSURE_LLM_API_KEY="local-secret"');expect(statSync(envPath).mode&0o777).toBe(0o600);
+      expect((await app.inject({method:"PUT",url:"/api/llm-settings",remoteAddress:"192.168.1.20",payload:{provider:"bad",baseUrl:"https://bad.example/v1",model:"bad",clearApiKey:true,timeoutMs:1000}})).statusCode).toBe(403);
     }finally{rmSync(directory,{recursive:true,force:true});}
   });
 

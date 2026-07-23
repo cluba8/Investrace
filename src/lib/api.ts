@@ -8,6 +8,15 @@ export type BrokerAccount = { id:string;account_key:string;name:string;cash_valu
 export type Portfolio = { id: string; total_value: number; cash_value: number; currency: string; source: string; created_at: string; quotes_updated_at?:string|null;totals_by_currency:Record<string,number>;accounts:BrokerAccount[];positions: Position[] };
 export type PortfolioHistoryItem={id:string;createdAt:string;source:string;totalsByCurrency:Record<string,number>};
 export type CashLedgerEntry={id:string;accountKey:string;type:"deposit"|"reversal";amount:number;currency:string;occurredAt:string;note:string;reference:string|null;source:string;reversalOfId:string|null;portfolioBeforeSnapshotId:string;portfolioSnapshotId:string;auditRequestId:string;createdAt:string};
+export type DividendRecord={id:string;accountKey:string;symbol:string;company:string;shares:number;grossAmount:number;taxAmount:number;netAmount:number;currency:string;paidAt:string;note:string;createdAt:string};
+export type DividendForecastInput={id:string;symbol:string;company:string;year:number;inputType:"announced"|"prior_year_baseline";amountPerShare:number;currency:string;expectedPayDate:string|null;sourceNote:string};
+export type DividendAnnouncement={id:string;symbol:string;company:string;year:number;amountPerShare:number;currency:string;expectedPayDate:string|null;announcementDate:string|null;sourceNote:string;sourceType:string;sourceUrl:string;sourceDocumentId:string;confirmationStatus:"confirmed"|"unverified"|"manual";origin:"marketcow"|"manual"};
+export type DividendProjection={symbol:string;company:string;quantity:number;currency:string;accounts:Array<{accountKey:string;name:string;quantity:number}>;actualAmount:number|null;actualStatus:"recorded"|"calculated"|"no_paid_events"|"missing_record_date"|"insufficient_history"|"market_data_unavailable";actualNote:string;confirmedAmount:number;estimatedAmount:number;annualEstimatedAmount:number;totalRemainingAmount:number;confirmedDps:number;estimatedDps:number;baselineDps:number|null;hasBaseline:boolean;baselineOrigin:"marketcow"|"manual"|null;announcements:DividendAnnouncement[];unverifiedAnnouncementCount:number;marketDataStatus:string;marketDataFetchedAt:string|null};
+export type DividendSummary={year:number;asOf:string;estimateThrough:string;records:DividendRecord[];inputs:DividendForecastInput[];projections:DividendProjection[];marketDataConfigured:boolean;actualByCurrency:Record<string,number>;confirmedByCurrency:Record<string,number>;estimatedByCurrency:Record<string,number>;annualEstimatedByCurrency:Record<string,number>};
+export type ExposureDimension="asset_class"|"market"|"industry"|"theme"|"factor"|"currency";
+export type ExposureAssignment={dimension:ExposureDimension;label:string;weight:number;source:"market_fact"|"lookthrough"|"llm"|"manual";confidence:number;evidence:string[]};
+export type ExposureProfile={id:string;symbol:string;status:"available"|"unavailable";factsStatus:string;facts:Record<string,unknown>;assignments:ExposureAssignment[];sourceSummary:string;model:string|null;promptVersion:string|null;asOf:string;createdAt:string};
+export type ExposureProfilesResponse={items:ExposureProfile[];capability:{marketFactsConfigured:boolean;llmConfigured:boolean;llmProvider:string;llmModel:string|null;promptVersion:string}};
 export type Decision = {
   id: string; status: "draft" | "finalized" | "voided" | "failed"; company: string; symbol: string; action: "buy" | "add" | "reduce" | "sell" | "hold"; decision_date: string;
   recording_mode:"pre_trade"|"post_trade";
@@ -32,6 +41,7 @@ export type DecisionAnswers={thesis:string;whyNow:string;opportunityCost:string;
 export type NotificationSettings={email:string;emailEnabled:boolean;runtime:{workerEnabled:boolean;email:{configured:boolean;from:string};webPush:{configured:boolean;publicKey:string;subject:string}}};
 export type WebPushStatus={configured:boolean;publicKey:string;subscriptionCount:number};
 export type SmtpSettings={host:string;port:number;secure:boolean;from:string;user:string;passwordConfigured:boolean;configured:boolean;writable:boolean};
+export type LlmSettings={provider:string;baseUrl:string;model:string;apiKeyConfigured:boolean;timeoutMs:number;configured:boolean;writable:boolean};
 export type NotificationDelivery={id:string;channel:string;recipient:string;subject:string;status:"sent"|"failed"|"skipped";error:string|null;attemptedAt:string;sentAt:string|null};
 export type NotificationRule={id:string;decisionId:string|null;company:string|null;symbol:string|null;ruleType:"close_below"|"scheduled_once";threshold:number|null;actionText:string;schedule:string|null;startsOn:string|null;expiresOn:string|null;scheduledAt:string|null;timeZone:string|null;title:string|null;emailEnabled:boolean;status:"active"|"triggered"|"cancelled"|"expired";lastCheckedSession:string|null;triggeredAt:string|null;triggeredPrice:number|null;cancelledAt:string|null;createdAt:string;deliveries:NotificationDelivery[]};
 export type ActionItem = { id:string;decisionId:string;company:string;type:"draft"|"execution"|"review"|"exit_review";dueAt:string|null;overdue:boolean;progress?:number;recordingMode?:"pre_trade"|"post_trade" };
@@ -75,6 +85,13 @@ export const api = {
   portfolioHistory:()=>request<{items:PortfolioHistoryItem[]}>("/api/portfolio/history"),
   cashLedger:(accountKey?:string)=>request<{items:CashLedgerEntry[]}>(`/api/cash-ledger${accountKey?`?accountKey=${encodeURIComponent(accountKey)}`:""}`),
   addCashDeposit:(body:unknown)=>request<Record<string,unknown>>("/api/cash-ledger/deposits",{method:"POST",body:JSON.stringify(body)}),
+  dividends:(year:number)=>request<DividendSummary>(`/api/dividends?year=${year}`),
+  refreshDividends:(body:unknown)=>request<{items:Array<Record<string,unknown>>;summary:DividendSummary}>("/api/dividends/refresh",{method:"POST",body:JSON.stringify(body)}),
+  addDividendRecord:(body:unknown)=>request<DividendRecord>("/api/dividends/records",{method:"POST",body:JSON.stringify(body)}),
+  addDividendForecast:(body:unknown)=>request<DividendForecastInput>("/api/dividends/forecast-inputs",{method:"POST",body:JSON.stringify(body)}),
+  exposureProfiles:()=>request<ExposureProfilesResponse>("/api/exposure-profiles"),
+  refreshExposureProfiles:(body:unknown)=>request<{items:ExposureProfile[]}>("/api/exposure-profiles/refresh",{method:"POST",body:JSON.stringify(body)}),
+  saveExposureOverride:(symbol:string,body:unknown)=>request<ExposureProfile>(`/api/exposure-profiles/${encodeURIComponent(symbol)}`,{method:"PUT",body:JSON.stringify(body)}),
   createDecision: (body: unknown) => request<{id:string;status:string}>("/api/decisions", { method: "POST", body: JSON.stringify(body) }),
   updateDecision: (id: string, body: unknown) => request<{id:string;status:string}>(`/api/decisions/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   deleteDecisionDraft:(id:string)=>request<{id:string;status:"deleted";deleted:true}>(`/api/decisions/${id}`,{method:"DELETE",body:JSON.stringify({confirmed:true})}),
@@ -89,6 +106,9 @@ export const api = {
   saveNotificationSettings:(body:unknown)=>request<NotificationSettings>("/api/notification-settings",{method:"PUT",body:JSON.stringify(body)}),
   smtpSettings:()=>request<SmtpSettings>("/api/smtp-settings"),
   saveSmtpSettings:(body:unknown)=>request<SmtpSettings>("/api/smtp-settings",{method:"PUT",body:JSON.stringify(body)}),
+  llmSettings:()=>request<LlmSettings>("/api/llm-settings"),
+  saveLlmSettings:(body:unknown)=>request<LlmSettings>("/api/llm-settings",{method:"PUT",body:JSON.stringify(body)}),
+  testLlmSettings:()=>request<{connected:true;provider:string;model:string}>("/api/llm-settings/test",{method:"POST"}),
   testNotificationEmail:()=>request<{sent:boolean;recipient:string}>("/api/notification-settings/test",{method:"POST"}),
   webPushStatus:()=>request<WebPushStatus>("/api/web-push"),
   configureWebPush:()=>request<{configured:boolean;publicKey:string}>("/api/web-push/configure",{method:"POST"}),

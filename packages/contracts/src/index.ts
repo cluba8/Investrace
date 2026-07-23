@@ -180,6 +180,15 @@ export const smtpSettingsInputSchema = z.object({
   clearPassword: z.boolean().default(false),
 });
 
+export const llmSettingsInputSchema = z.object({
+  provider: z.string().trim().min(1).max(120),
+  baseUrl: z.string().trim().url("请填写有效的 LLM Base URL").max(2048),
+  model: z.string().trim().min(1, "请填写模型名称").max(240),
+  apiKey: z.string().max(4096).optional(),
+  clearApiKey: z.boolean().default(false),
+  timeoutMs: z.coerce.number().int().min(1000).max(120000),
+});
+
 const notificationBaseSchema = z.object({
   decisionId: z.string().nullable().optional(),
   actionText: z.string().trim().min(1),
@@ -297,6 +306,35 @@ export const agentCashDepositInputSchema=z.object({
   deposit:cashDepositInputSchema,
 }).superRefine((value,context)=>{if(!value.confirmation.cashDeposit)context.addIssue({code:"custom",path:["confirmation","cashDeposit"],message:"记录现金入金并更新组合前必须取得用户明确确认"});});
 export type CashDepositInput=z.infer<typeof cashDepositInputSchema>;
+
+export const dividendRecordInputSchema=z.object({
+  accountKey:z.string().trim().min(1),symbol:z.string().trim().min(1),company:z.string().trim().min(1),
+  shares:z.coerce.number().positive(),grossAmount:z.coerce.number().nonnegative(),taxAmount:z.coerce.number().nonnegative().default(0),
+  netAmount:z.coerce.number().positive(),currency:z.string().trim().min(1),
+  paidAt:z.string().trim().min(1).refine(value=>Number.isFinite(new Date(value).getTime()),"到账时间无效"),note:z.string().default(""),
+}).superRefine((value,context)=>{if(value.netAmount>value.grossAmount)context.addIssue({code:"custom",path:["netAmount"],message:"实际到账不能高于税前金额"});});
+export const dividendForecastInputSchema=z.object({
+  symbol:z.string().trim().min(1),company:z.string().trim().min(1),year:z.coerce.number().int().min(2000).max(2200),
+  inputType:z.enum(["announced","prior_year_baseline"]),amountPerShare:z.coerce.number().positive(),currency:z.string().trim().min(1),
+  expectedPayDate:z.string().nullable().optional(),sourceNote:z.string().default(""),
+}).superRefine((value,context)=>{if(value.inputType==="announced"&&!value.expectedPayDate)context.addIssue({code:"custom",path:["expectedPayDate"],message:"已公告股息需要预计派发日"});if(value.expectedPayDate&&!/^\d{4}-\d{2}-\d{2}$/.test(value.expectedPayDate))context.addIssue({code:"custom",path:["expectedPayDate"],message:"派发日格式无效"});});
+export const dividendMarketRefreshInputSchema=z.object({year:z.coerce.number().int().min(2000).max(2200),symbols:z.array(z.string().trim().min(1)).min(1).max(100).optional(),forceBaseline:z.boolean().default(false)});
+export type DividendRecordInput=z.infer<typeof dividendRecordInputSchema>;
+export type DividendForecastInput=z.infer<typeof dividendForecastInputSchema>;
+
+export const exposureDimensionSchema=z.enum(["asset_class","market","industry","theme","factor","currency"]);
+export const exposureAssignmentSchema=z.object({
+  dimension:exposureDimensionSchema,label:z.string().trim().min(1).max(100),weight:z.coerce.number().min(0).max(100),
+  source:z.enum(["market_fact","lookthrough","llm","manual"]),confidence:z.coerce.number().min(0).max(1),
+  evidence:z.array(z.string().trim().min(1)).max(20).default([]),
+});
+export const exposureRefreshInputSchema=z.object({
+  symbols:z.array(z.string().trim().min(1)).min(1).max(100),useLlm:z.boolean().default(false),
+  confirmedExternal:z.boolean().default(false),
+}).superRefine((value,context)=>{if(value.useLlm&&!value.confirmedExternal)context.addIssue({code:"custom",path:["confirmedExternal"],message:"发送事实资料到外部 LLM 前必须明确确认"});});
+export const exposureOverrideInputSchema=z.object({
+  assignments:z.array(exposureAssignmentSchema).min(1).max(100),
+});
 
 export const agentDraftCleanupInputSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(200),

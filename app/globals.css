@@ -240,9 +240,10 @@ a { color:inherit; text-decoration:none; }
 .risk-exposure-head { display:flex; align-items:flex-end; justify-content:space-between; gap:18px; }
 .risk-exposure-head h2 { margin:3px 0; font-size:20px; }
 .risk-exposure-head>div:first-child>span { color:#8b8f95; font-size:10px; }
-.risk-dimension-tabs { padding:3px; display:flex; gap:2px; border:1px solid #e0e2e5; border-radius:8px; background:#f5f6f7; }
+.risk-dimension-tabs { width:max-content; max-width:100%; margin-top:14px; padding:3px; display:flex; flex-wrap:wrap; gap:2px; border:1px solid #e0e2e5; border-radius:8px; background:#f5f6f7; }
 .risk-dimension-tabs button { min-width:58px; padding:7px 12px; border:0; border-radius:6px; background:transparent; color:#777c83; font-size:11px; font-weight:600; }
 .risk-dimension-tabs button.active { background:#fff; color:#22252a; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+.exposure-refresh-tools { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
 .risk-threshold-legend { margin:18px 0 14px; display:flex; justify-content:flex-end; flex-wrap:wrap; gap:12px; color:#858a91; font-size:9px; }
 .risk-threshold-legend span { display:flex; align-items:center; gap:5px; }
 .risk-threshold-legend i { width:8px; height:8px; border-radius:2px; background:#727b8c; }
@@ -489,6 +490,18 @@ input:focus,textarea:focus,select:focus { border-color:#7b87d7; box-shadow:0 0 0
 .notice-metrics b { font-size:20px; }
 .notifications-layout { display:grid; grid-template-columns:330px minmax(0,1fr); gap:16px; align-items:start; }
 .settings-hint { margin:0; color:var(--muted); font-size:12px; line-height:1.6; }
+.settings-page { max-width:900px; }
+.llm-settings-panel { display:grid; gap:20px; }
+.settings-panel-head { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; }
+.settings-panel-head h2 { margin:4px 0 7px; }
+.settings-panel-head p { margin:0; color:var(--muted); line-height:1.6; }
+.settings-form-grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+.settings-form-grid label { display:grid; gap:7px; color:#666; font-size:12px; }
+.settings-wide { grid-column:1/-1; }
+.settings-checkbox { display:flex; align-items:center; gap:8px; color:#666; font-size:12px; }
+.settings-checkbox input { width:auto; }
+.settings-privacy-note { padding:13px 15px; border-radius:12px; background:var(--surface-soft); color:var(--muted); font-size:12px; line-height:1.6; }
+@media (max-width:700px) { .settings-form-grid { grid-template-columns:1fr; } .settings-wide { grid-column:auto; } .settings-panel-head { flex-direction:column; } }
 .notification-settings { position:sticky; top:24px; }
 .compact-notification-settings { padding:16px; }
 .notification-email-toggle { display:flex; align-items:center; gap:8px; cursor:pointer; }
