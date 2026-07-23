@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Investrace Agent API
   version: 1.0.0
-  description: API-first interface for reading investment context and recording decisions, executions, and reminders through trusted agents.
+  description: API-first interface for investment decisions, multi-instrument cases, case reviews, executions, and reminders through trusted agents.
 servers:
   - url: http://127.0.0.1:8798
     description: Local single-user service
@@ -104,12 +104,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [apiVersion, ownerMode, portfolio, investmentCases, recentDecisions, notificationCapability]
+                required: [apiVersion, ownerMode, portfolio, investmentCases, caseReviews, recentDecisions, notificationCapability]
                 properties:
                   apiVersion: { const: v1 }
                   ownerMode: { const: local-single-user }
                   portfolio: { type: [object, "null"], additionalProperties: true }
                   investmentCases: { type: array, items: { type: object, additionalProperties: true } }
+                  caseReviews: { type: array, items: { type: object, additionalProperties: true } }
                   recentDecisions: { type: array, items: { type: object, additionalProperties: true } }
                   notificationCapability: { $ref: "#/components/schemas/NotificationCapability" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -130,6 +131,99 @@ paths:
         "400": { $ref: "#/components/responses/InvalidRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/RemoteDisabled" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/decisions/{decisionId}/fail:
+    post:
+      operationId: failInvestmentDecision
+      summary: Mark a formal decision as execution failed
+      parameters:
+        - { name: decisionId, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [idempotencyKey, confirmation, reason]
+              properties:
+                idempotencyKey: { type: string, minLength: 8 }
+                confirmation:
+                  type: object
+                  required: [failure]
+                  properties: { failure: { const: true } }
+                reason: { type: string, minLength: 1 }
+      responses:
+        "200": { description: Decision marked failed or idempotent replay }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/investment-cases/{caseId}/reviews:
+    post:
+      operationId: createInvestmentCaseReview
+      summary: Add an idempotent case-level review
+      parameters:
+        - { name: caseId, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [idempotencyKey, confirmation, review]
+              properties:
+                idempotencyKey: { type: string, minLength: 8 }
+                confirmation:
+                  type: object
+                  required: [review]
+                  properties: { review: { const: true } }
+                review: { type: object, additionalProperties: true }
+      responses:
+        "201": { description: Case review created }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/investment-cases/{caseId}/close:
+    post:
+      operationId: closeInvestmentCase
+      summary: Close a case after explicit user confirmation
+      parameters:
+        - { name: caseId, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentCaseCloseInput" }
+      responses:
+        "200": { description: Case closed or idempotent replay }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/investment-cases/{caseId}:
+    put:
+      operationId: renameInvestmentCase
+      summary: Rename a case with a logical thesis title
+      parameters:
+        - { name: caseId, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentCaseRenameInput" }
+      responses:
+        "200": { description: Case renamed or idempotent replay }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/investment-cases/{caseId}/merge:
+    post:
+      operationId: mergeInvestmentCases
+      summary: Merge active source cases into the target case
+      parameters:
+        - { name: caseId, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentCaseMergeInput" }
+      responses:
+        "200": { description: Cases merged or idempotent replay }
         "409": { $ref: "#/components/responses/Conflict" }
   /api/agent/v1/decisions/validate:
     post:
@@ -283,6 +377,42 @@ components:
       description: Non-secret client label retained in the audit record.
       schema: { type: string, maxLength: 100 }
   schemas:
+    AgentCaseCloseInput:
+      type: object
+      required: [idempotencyKey, confirmation]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [closeCase]
+          properties: { closeCase: { const: true } }
+    AgentCaseRenameInput:
+      type: object
+      required: [idempotencyKey, confirmation, title]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [renameCase]
+          properties: { renameCase: { const: true } }
+        title: { type: string, minLength: 2, maxLength: 200 }
+    AgentCaseMergeInput:
+      type: object
+      required: [idempotencyKey, confirmation, merge]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [mergeCases]
+          properties: { mergeCases: { const: true } }
+        merge:
+          type: object
+          required: [sourceCaseIds, title, caseType, instrumentRoles]
+          properties:
+            sourceCaseIds: { type: array, minItems: 1, items: { type: string, format: uuid } }
+            title: { type: string, minLength: 2, maxLength: 200 }
+            caseType: { type: string, enum: [single_asset, rotation, basket, pair_trade, hedge, event, other] }
+            instrumentRoles: { type: object, additionalProperties: { type: string, enum: [primary, source, destination, hedge, benchmark, watch] } }
     CashDepositInput:
       type: object
       required: [accountKey, occurredAt, amount, currency]

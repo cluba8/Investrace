@@ -119,6 +119,8 @@ export const decisions = sqliteTable("decisions", {
   finalizedAt: text("finalized_at"),
   voidedAt: text("voided_at"),
   voidReason: text("void_reason"),
+  failedAt: text("failed_at"),
+  failureReason: text("failure_reason"),
 }, (table) => [
   index("decisions_user_updated_idx").on(table.userId, table.updatedAt),
   index("decisions_case_created_idx").on(table.caseId, table.createdAt),
@@ -335,6 +337,27 @@ export const reviews = sqliteTable("reviews", {
   createdAt: text("created_at").notNull(),
 }, (table) => [
   index("reviews_decision_idx").on(table.decisionId, table.reviewedAt),
+]);
+
+export const caseReviews = sqliteTable("case_reviews", {
+  id: text("id").primaryKey(),
+  caseId: text("case_id").notNull().references(() => investmentCases.id),
+  decisionId: text("decision_id").references(() => decisions.id),
+  reviewType: text("review_type").notNull(),
+  reviewedAt: text("reviewed_at").notNull(),
+  thesisStatus: text("thesis_status").notNull(),
+  outcome: text("outcome").notNull(),
+  lessons: text("lessons").notNull(),
+  nextAction: text("next_action").notNull().default("observe"),
+  judgmentScore: integer("judgment_score"),
+  executionScore: integer("execution_score"),
+  resultScore: integer("result_score"),
+  luckScore: integer("luck_score"),
+  nextReviewAt: text("next_review_at"),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("case_reviews_case_idx").on(table.caseId, table.reviewedAt),
+  index("case_reviews_decision_idx").on(table.decisionId),
 ]);
 
 export const corrections = sqliteTable("corrections", {

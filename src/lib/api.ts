@@ -9,14 +9,14 @@ export type Portfolio = { id: string; total_value: number; cash_value: number; c
 export type PortfolioHistoryItem={id:string;createdAt:string;source:string;totalsByCurrency:Record<string,number>};
 export type CashLedgerEntry={id:string;accountKey:string;type:"deposit"|"reversal";amount:number;currency:string;occurredAt:string;note:string;reference:string|null;source:string;reversalOfId:string|null;portfolioBeforeSnapshotId:string;portfolioSnapshotId:string;auditRequestId:string;createdAt:string};
 export type Decision = {
-  id: string; status: "draft" | "finalized" | "voided"; company: string; symbol: string; action: "buy" | "add" | "reduce" | "sell" | "hold"; decision_date: string;
+  id: string; status: "draft" | "finalized" | "voided" | "failed"; company: string; symbol: string; action: "buy" | "add" | "reduce" | "sell" | "hold"; decision_date: string;
   recording_mode:"pre_trade"|"post_trade";
   case_id:string|null;prior_decision_id:string|null;relation_type:DecisionRelation;
   target_weight: number | null; next_review_at: string | null; finalized_at?: string | null; updated_at: string;
   plan_price_min: number | null; plan_price_max: number | null; plan_quantity: number | null;
   execution_deadline: string | null; cancel_conditions: string;
   stop_loss_plan?:StopLossPlan|null;
-  created_at?:string;voided_at?: string | null; void_reason?: string | null;
+  created_at?:string;voided_at?: string | null; void_reason?: string | null;failed_at?:string|null;failure_reason?:string|null;
   answers: DecisionAnswers; execution_count?: number; review_count?: number;
   legs?:DecisionLeg[];
 };
@@ -24,7 +24,8 @@ export type DecisionLeg={id?:string;symbol:string;company:string;action:Decision
 export type DecisionRelation="initial"|"continuation"|"stronger"|"weaker"|"invalidated"|"valuation"|"exit";
 export type CaseInstrument={id:string;symbol:string;name:string;role:"primary"|"source"|"destination"|"hedge"|"benchmark"|"watch";addedAt:string;removedAt:string|null};
 export type InvestmentCase={id:string;symbol:string;company:string;title:string;thesisSummary:string;caseType:"single_asset"|"rotation"|"basket"|"pair_trade"|"hedge"|"event"|"other";baseCurrency:string|null;instruments:CaseInstrument[];status:"active"|"closed";openedAt:string;closedAt:string|null;latestDecisionId:string|null;createdAt:string;updatedAt:string};
-export type InvestmentCaseDetail={investmentCase:InvestmentCase;decisions:Decision[]};
+export type CaseReview={id:string;case_id:string;decision_id:string|null;review_type:"periodic"|"event"|"exit";reviewed_at:string;thesis_status:"stronger"|"unchanged"|"weaker"|"broken";outcome:string;lessons:string;next_action:string;judgment_score:number;execution_score:number;result_score:number;luck_score:number;next_review_at:string|null;created_at:string};
+export type InvestmentCaseDetail={investmentCase:InvestmentCase;decisions:Decision[];reviews:CaseReview[]};
 export type StopLossPlan={enabled:boolean;threshold:number|null;actionText:string;startsOn:string;expiresOn:string|null;emailNotification:boolean};
 export type TechnicalAnalysis={enabled:boolean;timeframe:string;marketStructure:string;keyLevels:string;triggerConditions:string;invalidationConditions:string;exitPlan:string;indicators:string};
 export type DecisionAnswers={thesis:string;whyNow:string;opportunityCost:string;marketContext:string;baseCase:string;downside:string;invalidation:string;discipline:string;emotion:string;fundingSource:string;whatChanged:string;technicalAnalysis?:TechnicalAnalysis};
@@ -57,7 +58,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   bootstrap: () => request<Bootstrap>("/api/bootstrap"),
   investmentCase:(id:string)=>request<InvestmentCaseDetail>(`/api/investment-cases/${id}`),
+  renameInvestmentCase:(id:string,title:string)=>request<{id:string;title:string;updatedAt:string}>(`/api/investment-cases/${id}`,{method:"PUT",body:JSON.stringify({title})}),
   closeInvestmentCase:(id:string)=>request<{id:string;status:"closed";closedAt:string;reviewRequired:true}>(`/api/investment-cases/${id}/close`,{method:"POST",body:JSON.stringify({confirmed:true})}),
+  addCaseReview:(id:string,body:unknown)=>request<{id:string;caseId:string;decisionId:string|null}>(`/api/investment-cases/${id}/reviews`,{method:"POST",body:JSON.stringify(body)}),
+  mergeInvestmentCases:(id:string,body:unknown)=>request<{id:string;mergedCaseIds:string[];decisionCount:number;instrumentCount:number}>(`/api/investment-cases/${id}/merge`,{method:"POST",body:JSON.stringify(body)}),
   marketCapabilities:()=>request<MarketCapabilities>("/api/market/capabilities"),
   marketQuotes: (symbols:string[]) => request<{quotes:MarketQuote[];fetchedAt:string}>(`/api/market/quotes?symbols=${encodeURIComponent(symbols.join(","))}`),
   marketFx: () => request<MarketFx>("/api/market/fx"),
@@ -79,6 +83,7 @@ export const api = {
   addExecution: (id: string, body: unknown) => request<{id:string}>(`/api/decisions/${id}/executions`, { method: "POST", body: JSON.stringify(body) }),
   addReview: (id: string, body: unknown) => request<{id:string}>(`/api/decisions/${id}/reviews`, { method: "POST", body: JSON.stringify(body) }),
   voidDecision: (id: string, reason: string) => request<{id:string;status:string}>(`/api/decisions/${id}/void`, { method: "POST", body: JSON.stringify({reason}) }),
+  failDecision: (id:string,reason:string)=>request<{id:string;status:"failed";failedAt:string}>(`/api/decisions/${id}/fail`,{method:"POST",body:JSON.stringify({reason})}),
   addCorrection: (id: string, body: unknown) => request<{id:string}>(`/api/decisions/${id}/corrections`, { method: "POST", body: JSON.stringify(body) }),
   notificationSettings:()=>request<NotificationSettings>("/api/notification-settings"),
   saveNotificationSettings:(body:unknown)=>request<NotificationSettings>("/api/notification-settings",{method:"PUT",body:JSON.stringify(body)}),

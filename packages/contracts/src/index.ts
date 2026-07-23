@@ -60,6 +60,7 @@ export const decisionAnswersSchema = z.object({
 export const decisionRelationSchema = z.enum(["initial", "continuation", "stronger", "weaker", "invalidated", "valuation", "exit"]);
 export const investmentCaseTypeSchema=z.enum(["single_asset","rotation","basket","pair_trade","hedge","event","other"]);
 export const caseInstrumentRoleSchema=z.enum(["primary","source","destination","hedge","benchmark","watch"]);
+export const renameInvestmentCaseInputSchema=z.object({title:z.string().trim().min(2).max(200)});
 
 export const decisionLegInputSchema=z.object({
   id:z.string().optional(),
@@ -325,6 +326,25 @@ export const reviewInputSchema = z.object({
   }
 });
 
+export const caseReviewInputSchema = reviewInputSchema.and(z.object({
+  decisionId: z.string().uuid().nullable().optional(),
+}));
+
+export const mergeInvestmentCasesInputSchema = z.object({
+  sourceCaseIds: z.array(z.string().uuid()).min(1).max(20),
+  title: z.string().trim().min(1).max(200),
+  caseType: investmentCaseTypeSchema,
+  instrumentRoles: z.record(z.string(), caseInstrumentRoleSchema).default({}),
+  confirmed: z.literal(true),
+});
+
+const agentMutationBaseSchema=z.object({idempotencyKey:z.string().trim().min(8).max(200)});
+export const agentCaseReviewInputSchema=agentMutationBaseSchema.extend({confirmation:z.object({review:z.literal(true)}),review:caseReviewInputSchema});
+export const agentFailDecisionInputSchema=agentMutationBaseSchema.extend({confirmation:z.object({failure:z.literal(true)}),reason:z.string().trim().min(1)});
+export const agentCloseInvestmentCaseInputSchema=agentMutationBaseSchema.extend({confirmation:z.object({closeCase:z.literal(true)})});
+export const agentMergeInvestmentCasesInputSchema=agentMutationBaseSchema.extend({confirmation:z.object({mergeCases:z.literal(true)}),merge:mergeInvestmentCasesInputSchema.omit({confirmed:true})});
+export const agentRenameInvestmentCaseInputSchema=agentMutationBaseSchema.extend({confirmation:z.object({renameCase:z.literal(true)}),title:z.string().trim().min(2).max(200)});
+
 export const correctionInputSchema = z.object({
   recordType: z.enum(["execution", "review"]),
   recordId: z.string().min(1),
@@ -333,6 +353,7 @@ export const correctionInputSchema = z.object({
 });
 
 export const voidDecisionInputSchema = z.object({ reason: z.string().trim().min(1) });
+export const failDecisionInputSchema = z.object({ reason: z.string().trim().min(1) });
 
 export type PortfolioInput = z.infer<typeof portfolioInputSchema>;
 export type DecisionInput = z.infer<typeof decisionInputSchema>;
@@ -343,6 +364,8 @@ export type AgentExecutionInput = z.infer<typeof agentExecutionInputSchema>;
 export type AgentPostTradeExecutionInput = z.infer<typeof agentPostTradeExecutionInputSchema>;
 export type AgentDraftCleanupInput = z.infer<typeof agentDraftCleanupInputSchema>;
 export type ReviewInput = z.infer<typeof reviewInputSchema>;
+export type CaseReviewInput = z.infer<typeof caseReviewInputSchema>;
+export type AgentCaseReviewInput = z.infer<typeof agentCaseReviewInputSchema>;
 export type CorrectionInput = z.infer<typeof correctionInputSchema>;
 export type NotificationRuleInput = z.infer<typeof notificationRuleInputSchema>;
 export type ScheduledOnceNotificationInput = z.infer<typeof scheduledOnceNotificationInputSchema>;

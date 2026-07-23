@@ -617,6 +617,31 @@ describe("Investrace API", () => {
     bootstrap=(await app.inject({method:"GET",url:"/api/bootstrap"})).json();expect(bootstrap.investmentCases).toHaveLength(2);
   });
 
+  it("merges active cases without rewriting records and supports case-level reviews",async()=>{
+    const app=await testApp();await createPortfolio(app);
+    const dram=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,company:"Roundhill Memory ETF",symbol:"DRAM",action:"sell",targetWeight:0}});const dramId=dram.json().id;await app.inject({method:"POST",url:`/api/decisions/${dramId}/finalize`});
+    const mu=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,company:"Micron Technology",symbol:"MU",action:"buy"}});const muId=mu.json().id;await app.inject({method:"POST",url:`/api/decisions/${muId}/finalize`});
+    const dramCaseId=(await app.inject({method:"GET",url:`/api/decisions/${dramId}`})).json().case_id;const muCaseId=(await app.inject({method:"GET",url:`/api/decisions/${muId}`})).json().case_id;
+    const reviewPayload={reviewType:"event",reviewedAt:"2026-07-22",thesisStatus:"unchanged",outcome:"换仓执行需要统一复盘",lessons:"按案例管理",nextAction:"observe",nextReviewAt:"2026-08-22",judgmentScore:4,executionScore:3,resultScore:3,luckScore:2,decisionId:muId};
+    expect((await app.inject({method:"POST",url:`/api/investment-cases/${muCaseId}/reviews`,payload:reviewPayload})).statusCode).toBe(201);
+    expect((await app.inject({method:"POST",url:`/api/investment-cases/${muCaseId}/reviews`,payload:{...reviewPayload,reviewType:"exit",nextReviewAt:null}})).statusCode).toBe(409);
+
+    const merged=await app.inject({method:"POST",url:`/api/investment-cases/${dramCaseId}/merge`,payload:{sourceCaseIds:[muCaseId],title:"DRAM ETF → 美光换仓",caseType:"rotation",instrumentRoles:{DRAM:"source",MU:"destination"},confirmed:true}});
+    expect(merged.statusCode).toBe(200);expect(merged.json()).toMatchObject({id:dramCaseId,mergedCaseIds:[muCaseId],decisionCount:2,instrumentCount:2});
+    expect((await app.inject({method:"GET",url:`/api/investment-cases/${muCaseId}`})).statusCode).toBe(404);
+    const detail=(await app.inject({method:"GET",url:`/api/investment-cases/${dramCaseId}`})).json();
+    expect(detail.investmentCase).toMatchObject({title:"DRAM ETF → 美光换仓",caseType:"rotation",instruments:expect.arrayContaining([expect.objectContaining({symbol:"DRAM",role:"source"}),expect.objectContaining({symbol:"MU",role:"destination"})])});
+    expect(detail.decisions.map((item:{id:string})=>item.id)).toEqual([dramId,muId]);expect(detail.reviews).toEqual([expect.objectContaining({decision_id:muId,review_type:"event"})]);
+    expect((await app.inject({method:"PUT",url:`/api/investment-cases/${dramCaseId}`,payload:{title:"Roundhill Memory ETF"}})).statusCode).toBe(400);
+    const renamed=await app.inject({method:"PUT",url:`/api/investment-cases/${dramCaseId}`,payload:{title:"存储周期工具切换"}});expect(renamed.statusCode).toBe(200);expect(renamed.json()).toMatchObject({id:dramCaseId,title:"存储周期工具切换"});
+    expect((await app.inject({method:"GET",url:`/api/investment-cases/${dramCaseId}`})).json().investmentCase.title).toBe("存储周期工具切换");
+
+    expect((await app.inject({method:"POST",url:`/api/investment-cases/${dramCaseId}/close`,payload:{confirmed:true}})).statusCode).toBe(200);
+    expect((await app.inject({method:"GET",url:"/api/bootstrap"})).json().actionQueue).toContainEqual(expect.objectContaining({decisionId:muId,type:"exit_review"}));
+    expect((await app.inject({method:"POST",url:`/api/investment-cases/${dramCaseId}/reviews`,payload:{...reviewPayload,decisionId:null,reviewType:"exit",nextAction:"exit",nextReviewAt:null}})).statusCode).toBe(201);
+    expect((await app.inject({method:"GET",url:"/api/bootstrap"})).json().actionQueue).not.toContainEqual(expect.objectContaining({type:"exit_review",decisionId:muId}));
+  });
+
   it("requires a snapshot before finalization", async () => {
     const app = await testApp();
     const created = await app.inject({ method: "POST", url: "/api/decisions", payload: completeDecision });
@@ -651,6 +676,19 @@ describe("Investrace API", () => {
 
     const execution = await app.inject({ method: "POST", url: `/api/decisions/${id}/executions`, payload: { side: "buy", executedAt: "2026-07-22T09:30", price: 100, quantity: 1, fees: 0, note: "" } });
     expect(execution.statusCode).toBe(409);
+  });
+
+  it("marks a formal decision as failed so it remains reviewable and can close its case",async()=>{
+    const app=await testApp();await createPortfolio(app);
+    const created=await app.inject({method:"POST",url:"/api/decisions",payload:completeDecision});const id=created.json().id;
+    await app.inject({method:"POST",url:`/api/decisions/${id}/finalize`});
+    await app.inject({method:"POST",url:`/api/decisions/${id}/void`,payload:{reason:"误把执行失败当成作废"}});
+    const failed=await app.inject({method:"POST",url:`/api/decisions/${id}/fail`,payload:{reason:"没有在计划窗口内果断执行，随后条件失效"}});
+    expect(failed.statusCode).toBe(200);expect(failed.json()).toMatchObject({id,status:"failed"});
+    const detail=(await app.inject({method:"GET",url:`/api/decisions/${id}`})).json();expect(detail).toMatchObject({status:"failed",failure_reason:"没有在计划窗口内果断执行，随后条件失效"});
+    expect((await app.inject({method:"GET",url:"/api/bootstrap"})).json().actionQueue).not.toContainEqual(expect.objectContaining({decisionId:id,type:"execution"}));
+    expect((await app.inject({method:"POST",url:`/api/investment-cases/${detail.case_id}/reviews`,payload:{reviewType:"event",reviewedAt:"2026-07-22",thesisStatus:"unchanged",outcome:"执行失败",lessons:"提高执行纪律",nextAction:"observe",nextReviewAt:"2026-08-22",judgmentScore:3,executionScore:1,resultScore:2,luckScore:2,decisionId:id}})).statusCode).toBe(201);
+    expect((await app.inject({method:"POST",url:`/api/investment-cases/${detail.case_id}/close`,payload:{confirmed:true}})).statusCode).toBe(200);
   });
 
   it("creates the final review task only after the user confirms the case has ended", async () => {

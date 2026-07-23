@@ -438,6 +438,8 @@ input:focus,textarea:focus,select:focus { border-color:#7b87d7; box-shadow:0 0 0
 .case-record-list { display:grid; }
 .case-record-list .case-timeline { margin:0; padding:20px; border:0; border-top:1px solid #e7e9ec; border-radius:0; background:#fff; }
 .case-record-list .case-timeline:hover { background:#fcfcfd; }
+.case-record-list .case-timeline.list { cursor:pointer; }
+.case-record-list .case-timeline.list:focus-visible { position:relative; z-index:1; outline:2px solid var(--blue); outline-offset:-2px; }
 .case-timeline.list header { margin-bottom:16px; }
 .case-timeline.list header>div { gap:5px; }
 .case-timeline.list header small { font-size:10px; }

@@ -74,11 +74,33 @@ export function DecisionRecordsPage({initialStatus}:{initialStatus?:string}) {
 }
 
 export function InvestmentCaseDetailPage(){
-  const {caseId}=useNextParams<{caseId:string}>();const client=useQueryClient();const query=useQuery({queryKey:["investment-case",caseId],queryFn:()=>api.investmentCase(caseId)});
+  const {caseId}=useNextParams<{caseId:string}>();const client=useQueryClient();const query=useQuery({queryKey:["investment-case",caseId],queryFn:()=>api.investmentCase(caseId)});const bootstrap=useBootstrap();const [mode,setMode]=useState<"review"|"merge"|null>(null);
   const closeCase=useMutation({mutationFn:()=>api.closeInvestmentCase(caseId),onSuccess:async()=>{await Promise.all([client.invalidateQueries({queryKey:["investment-case",caseId]}),client.invalidateQueries({queryKey:["bootstrap"]})]);}});
   if(query.isLoading)return <Loading/>;if(query.error||!query.data)return <ErrorState message={query.error?.message}/>;
   const investmentCase=query.data.investmentCase;const decisions=orderCaseDecisions(query.data.decisions);
-  return <main className="page narrow case-detail-page"><NextLink className="case-back-link" href="/decisions">← 全部投资案例</NextLink><div className="case-detail-title"><div><p className="eyebrow">INVESTMENT CASE</p><h1>{investmentCase.title||investmentCase.company}</h1><p>{investmentCase.instruments.map(item=>item.symbol).join(" · ")||investmentCase.symbol} · 始于 {investmentCase.openedAt}{investmentCase.closedAt?` · 结束于 ${investmentCase.closedAt}`:""}</p></div><span className={investmentCase.status}>{investmentCase.status==="active"?"进行中":"已结束"}</span></div>{investmentCase.status==="active"&&<section className="panel case-close-panel"><div><b>案例仍在进行中</b><p>成交和计划日期不会自动结束案例。只有你确认投资逻辑已经结束，才会进入最终复盘。</p></div><button type="button" className="secondary danger" disabled={closeCase.isPending} onClick={()=>{if(window.confirm(`确认结束投资案例“${investmentCase.title||investmentCase.company}”？确认后将进入待复盘状态。`))closeCase.mutate();}}>{closeCase.isPending?"正在结束":"结束案例并进入复盘"}</button>{closeCase.error&&<FormError error={closeCase.error}/>}</section>}{investmentCase.instruments.length>1&&<RecordSection title="案例标的" text={investmentCase.instruments.map(item=>`${item.name}（${item.symbol}）· ${{primary:"主要标的",source:"资金来源",destination:"资金去向",hedge:"对冲",benchmark:"基准",watch:"观察"}[item.role]}`).join("\n")}/>}<InvestmentCaseTimeline currentId="" investmentCase={investmentCase} decisions={decisions}/><section className="panel case-decision-panel"><PanelHead title="决策演进" meta="从上到下阅读同一投资案例中的判断、调整与退出；点击任一记录查看完整内容"/>{decisions.length?<div className="case-decision-list">{decisions.map((decision,index)=><CaseDecisionRow decision={decision} index={index} total={decisions.length} key={decision.id}/>)}</div>:<Empty title="这个案例还没有具体决策" text="返回案例列表开始记录。"/>}</section></main>;
+  const refresh=async()=>{setMode(null);await Promise.all([client.invalidateQueries({queryKey:["investment-case",caseId]}),client.invalidateQueries({queryKey:["bootstrap"]})]);};
+  const mergeCandidates=(bootstrap.data?.investmentCases||[]).filter(item=>item.id!==caseId&&item.status==="active");
+  return <main className="page narrow case-detail-page"><NextLink className="case-back-link" href="/decisions">← 全部投资案例</NextLink><div className="case-detail-title"><div><p className="eyebrow">INVESTMENT CASE</p><InlineCaseTitle investmentCase={investmentCase}/><p>{investmentCase.instruments.map(item=>item.symbol).join(" · ")||investmentCase.symbol} · 始于 {investmentCase.openedAt}{investmentCase.closedAt?` · 结束于 ${investmentCase.closedAt}`:""}</p></div><span className={investmentCase.status}>{investmentCase.status==="active"?"进行中":"已结束"}</span></div><section className="case-tools"><button className="primary" type="button" onClick={()=>setMode("review")}>＋ 添加案例复盘</button>{investmentCase.status==="active"&&mergeCandidates.length>0&&<button className="secondary" type="button" onClick={()=>setMode("merge")}>合并其他案例</button>}</section>{investmentCase.status==="active"&&<section className="panel case-close-panel"><div><b>案例仍在进行中</b><p>成交和计划日期不会自动结束案例。只有你确认投资逻辑已经结束，才会进入最终复盘。</p></div><button type="button" className="secondary danger" disabled={closeCase.isPending} onClick={()=>{if(window.confirm(`确认结束投资案例“${investmentCase.title||investmentCase.company}”？确认后将进入待复盘状态。`))closeCase.mutate();}}>{closeCase.isPending?"正在结束":"结束案例并进入复盘"}</button>{closeCase.error&&<FormError error={closeCase.error}/>}</section>}{investmentCase.instruments.length>1&&<RecordSection title="案例标的" text={investmentCase.instruments.map(item=>`${item.name}（${item.symbol}）· ${{primary:"主要标的",source:"资金来源",destination:"资金去向",hedge:"对冲",benchmark:"基准",watch:"观察"}[item.role]}`).join("\n")}/>}<InvestmentCaseTimeline currentId="" investmentCase={investmentCase} decisions={decisions}/><section className="panel case-decision-panel"><PanelHead title="决策演进" meta="从上到下阅读同一投资案例中的判断、调整与退出；点击任一记录查看完整内容"/>{decisions.length?<div className="case-decision-list">{decisions.map((decision,index)=><CaseDecisionRow decision={decision} index={index} total={decisions.length} key={decision.id}/>)}</div>:<Empty title="这个案例还没有具体决策" text="返回案例列表开始记录。"/>}</section><section className="panel case-review-panel"><PanelHead title="案例复盘" meta="复盘整个投资案例；需要时可关联某条具体决策"/>{query.data.reviews.length?<CaseReviewTimeline reviews={query.data.reviews} decisions={decisions}/>:<Empty title="还没有案例复盘" text="事件复盘不会结束案例；退出复盘只在确认案例结束后使用。"/>}</section>{mode==="review"&&<CaseReviewModal investmentCase={investmentCase} decisions={decisions} onClose={()=>setMode(null)} onSaved={refresh}/>} {mode==="merge"&&<MergeCasesModal investmentCase={investmentCase} candidates={mergeCandidates} onClose={()=>setMode(null)} onSaved={refresh}/>}</main>;
+}
+
+function InlineCaseTitle({investmentCase}:{investmentCase:InvestmentCase}){const client=useQueryClient();const [editing,setEditing]=useState(false);const [title,setTitle]=useState(investmentCase.title||"");const reserved=[investmentCase.company,investmentCase.symbol,...investmentCase.instruments.flatMap(item=>[item.name,item.symbol])].map(value=>value.trim().toLocaleLowerCase());const normalized=title.trim().toLocaleLowerCase();const invalid=title.trim().length<2||reserved.includes(normalized);const mutation=useMutation({mutationFn:()=>api.renameInvestmentCase(investmentCase.id,title.trim()),onSuccess:async()=>{setEditing(false);await Promise.all([client.invalidateQueries({queryKey:["investment-case",investmentCase.id]}),client.invalidateQueries({queryKey:["bootstrap"]})]);}});const cancel=()=>{setTitle(investmentCase.title||"");setEditing(false);};if(!editing)return <button type="button" className="inline-case-title" title="点击重命名案例" onClick={()=>setEditing(true)}><span className="case-title-heading">{investmentCase.title||investmentCase.company}</span><small>点击重命名</small></button>;return <div className="inline-case-title-editor"><input autoFocus aria-label="案例名称" value={title} onChange={event=>setTitle(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&!invalid){event.preventDefault();mutation.mutate();}if(event.key==="Escape")cancel();}}/><button type="button" aria-label="保存案例名称" disabled={invalid||mutation.isPending} onClick={()=>mutation.mutate()}>✓</button><button type="button" aria-label="取消重命名" onClick={cancel}>×</button>{reserved.includes(normalized)&&<small className="error-text">不能直接使用标的名称或代码</small>}{mutation.error&&<small className="error-text">{mutation.error.message}</small>}</div>;}
+
+function CaseReviewTimeline({reviews,decisions}:{reviews:Array<{id:string;decision_id:string|null;review_type:string;reviewed_at:string;thesis_status:string;outcome:string;lessons:string;judgment_score:number;execution_score:number;result_score:number;luck_score:number}>;decisions:Decision[]}){const decisionMap=new Map(decisions.map(item=>[item.id,item]));return <div className="timeline case-review-timeline">{reviews.map(review=>{const related=review.decision_id?decisionMap.get(review.decision_id):null;return <div key={review.id}><i/><small>{review.reviewed_at} · {review.review_type==="exit"?"退出复盘":review.review_type==="event"?"事件复盘":"定期复盘"}{related?` · 关联 ${related.decision_date} ${related.symbol}`:""}</small><b>论文{thesisLabel[review.thesis_status]}</b><p>{review.outcome}{review.lessons?`\n${review.lessons}`:""}</p><small>判断 {review.judgment_score} / 执行 {review.execution_score} / 结果 {review.result_score} / 运气 {review.luck_score}</small></div>;})}</div>;}
+
+function CaseReviewModal({investmentCase,decisions,onClose,onSaved}:{investmentCase:InvestmentCase;decisions:Decision[];onClose:()=>void;onSaved:()=>void}){
+  const draftKey=`investrace:case-review-draft:${investmentCase.id}`;const {register,handleSubmit,watch,reset}=useForm<Record<string,unknown>>({defaultValues:{reviewType:"event",reviewedAt:today(),thesisStatus:"unchanged",nextAction:"observe",judgmentScore:3,executionScore:3,resultScore:3,luckScore:3}});const reviewType=watch("reviewType");
+  useEffect(()=>{try{const saved=window.localStorage.getItem(draftKey);if(saved){const draft=JSON.parse(saved) as Record<string,unknown>;for(const key of ["judgmentScore","executionScore","resultScore","luckScore"]){const score=Number(draft[key]);draft[key]=score>=1&&score<=5?score:3;}reset(draft);}}catch{/* 损坏或不可用的本地暂存不阻塞表单 */}},[draftKey,reset]);
+  useEffect(()=>{const subscription=watch(values=>{try{window.localStorage.setItem(draftKey,JSON.stringify(values));}catch{/* 浏览器拒绝本地存储时继续允许填写 */}});return()=>subscription.unsubscribe();},[draftKey,watch]);
+  const mutation=useMutation({mutationFn:(body:Record<string,unknown>)=>api.addCaseReview(investmentCase.id,body),onSuccess:()=>{try{window.localStorage.removeItem(draftKey);}catch{/* 保存已成功，清理失败不影响结果 */}onSaved();}});
+  return <div className="modal-backdrop"><form className="modal" role="dialog" aria-modal="true" aria-label="添加案例复盘" onSubmit={handleSubmit(body=>mutation.mutate(body))}><button type="button" className="modal-close" onClick={onClose}>×</button><p className="eyebrow">CASE REVIEW</p><h2>添加案例复盘</h2><AdaptivePrompt text="这条记录归属于整个投资案例。填写内容会自动暂存在当前浏览器；关闭或刷新后重新打开仍会恢复，成功保存后才会清除。"/><div className="form-grid"><Field label="复盘类型"><select {...register("reviewType")}><option value="periodic">定期复盘</option><option value="event">事件复盘</option>{investmentCase.status==="closed"&&<option value="exit">退出复盘</option>}</select></Field><Field label="关联决策（可选）"><select defaultValue="" {...register("decisionId",{setValueAs:value=>value||null})}><option value="">不关联具体决策</option>{decisions.filter(item=>item.status!=="draft").map(item=><option value={item.id} key={item.id}>{item.decision_date} · {item.symbol} · {actionLabel[item.action]}{item.status==="failed"?"（执行失败）":item.status==="voided"?"（已作废）":""}</option>)}</select></Field><Field label="论文状态"><select {...register("thesisStatus")}><option value="stronger">增强</option><option value="unchanged">未变</option><option value="weaker">弱化</option><option value="broken">破裂</option></select></Field><Field label="下一步动作"><select {...register("nextAction")}><option value="observe">继续观察</option><option value="hold">继续持有</option><option value="add">考虑加仓</option><option value="reduce">考虑减仓</option><option value="exit">退出</option></select></Field><Field label="复盘日期"><input type="date" {...register("reviewedAt")}/></Field><Field label="下次复查（退出复盘可不填）"><input type="date" {...register("nextReviewAt")}/></Field></div><Field label="发生了什么？"><textarea rows={5} {...register("outcome")}/></Field><Field label="学到了什么？"><textarea rows={4} {...register("lessons")}/></Field><h3>分项评分（1–5）</h3><div className="score-grid">{[["judgmentScore","判断质量"],["executionScore","执行质量"],["resultScore","结果质量"],["luckScore","运气影响"]].map(([name,label])=><Field label={label} key={name}><select {...register(name,{setValueAs:value=>Number(value)})}>{[1,2,3,4,5].map(score=><option value={score} key={score}>{score} 分</option>)}</select></Field>)}</div>{reviewType!=="exit"&&<p className="form-note">定期和事件复盘需要安排下一次复查日期。</p>}{mutation.error&&<FormError error={mutation.error}/>}<div className="actions"><button type="button" className="secondary" onClick={onClose}>稍后继续</button><button className="primary" disabled={mutation.isPending}>{mutation.isPending?"正在保存":"保存案例复盘"}</button></div></form></div>;
+}
+
+function MergeCasesModal({investmentCase,candidates,onClose,onSaved}:{investmentCase:InvestmentCase;candidates:InvestmentCase[];onClose:()=>void;onSaved:()=>void}){
+  const [selected,setSelected]=useState<string[]>([]);const [title,setTitle]=useState(investmentCase.title||investmentCase.company);const [caseType,setCaseType]=useState<InvestmentCase["caseType"]>("rotation");const [roles,setRoles]=useState<Record<string,string>>(Object.fromEntries(investmentCase.instruments.map(item=>[canonicalClientSymbol(item.symbol),item.role])));
+  const selectedCases=candidates.filter(item=>selected.includes(item.id));const instruments=[...investmentCase.instruments,...selectedCases.flatMap(item=>item.instruments)].filter((item,index,all)=>all.findIndex(other=>canonicalClientSymbol(other.symbol)===canonicalClientSymbol(item.symbol))===index);
+  const mutation=useMutation({mutationFn:()=>api.mergeInvestmentCases(investmentCase.id,{sourceCaseIds:selected,title,caseType,instrumentRoles:roles,confirmed:true}),onSuccess:onSaved});
+  const submit=()=>{if(!selected.length)return;if(window.confirm(`确认把 ${selectedCases.map(item=>`“${item.title||item.company}”`).join("、")} 合并到“${title}”？所有原始决策和成交记录都会保留。`))mutation.mutate();};
+  return <div className="modal-backdrop" onClick={onClose}><div className="modal" onClick={event=>event.stopPropagation()}><button type="button" className="modal-close" onClick={onClose}>×</button><p className="eyebrow">MERGE CASES</p><h2>合并投资案例</h2><AdaptivePrompt text="合并只改变案例归属和案例级结构；原决策、成交、复盘内容及其 ID 不会被删除或改写。目前只允许合并进行中的案例。"/><Field label="选择要并入的案例"> <div className="merge-case-list">{candidates.map(item=><label className="checkbox-line" key={item.id}><input type="checkbox" checked={selected.includes(item.id)} onChange={event=>setSelected(current=>event.target.checked?[...current,item.id]:current.filter(id=>id!==item.id))}/><span><b>{item.title||item.company}</b><small>{item.instruments.map(entry=>entry.symbol).join(" · ")||item.symbol}</small></span></label>)}</div></Field><div className="form-grid"><Field label="合并后案例名称"><input value={title} onChange={event=>setTitle(event.target.value)}/></Field><Field label="案例类型"><select value={caseType} onChange={event=>setCaseType(event.target.value as InvestmentCase["caseType"])}><option value="rotation">多标的换仓</option><option value="basket">一篮子配置</option><option value="pair_trade">配对交易</option><option value="hedge">主仓与对冲</option><option value="event">事件组合</option><option value="other">其他多标的案例</option></select></Field></div>{selected.length>0&&<div className="merge-role-list"><h3>案例标的角色</h3>{instruments.map(item=><div key={item.symbol}><span>{item.name}（{item.symbol}）</span><select value={roles[canonicalClientSymbol(item.symbol)]||item.role} onChange={event=>setRoles(current=>({...current,[canonicalClientSymbol(item.symbol)]:event.target.value}))}><option value="primary">主要标的</option><option value="source">资金来源</option><option value="destination">资金去向</option><option value="hedge">对冲</option><option value="benchmark">基准</option><option value="watch">观察</option></select></div>)}</div>}{mutation.error&&<FormError error={mutation.error}/>}<div className="actions"><button type="button" className="secondary" onClick={onClose}>取消</button><button type="button" className="primary" disabled={!selected.length||!title.trim()||mutation.isPending} onClick={submit}>{mutation.isPending?"正在合并":"确认合并"}</button></div></div></div>;
 }
 
 export function PortfolioPage() {
@@ -276,7 +298,7 @@ export function DecisionFormPage({initialId=null}:{initialId?:string|null}) {
   const revisingFinalized=existing.data?.status==="finalized";
   function next(){handleSubmit(async(body)=>{try{await save.mutateAsync(body);setStep(Math.min(4,step+1));setMessage("");window.scrollTo({top:0,behavior:"smooth"});}catch(error){setMessage(error instanceof Error?error.message:"保存失败");}})();}
   if(initialId&&existing.isLoading)return <Loading/>; if(existing.error)return <ErrorState message={existing.error.message}/>;
-  if(initialId&&existing.data&&(existing.data.status==="voided"||existing.data.status==="finalized"&&existing.data.executions.length>0))return <ErrorState message={existing.data.status==="voided"?"已作废决策不可修改":"已有实际成交，原始决策已经永久锁定"}/>;
+  if(initialId&&existing.data&&(existing.data.status==="voided"||existing.data.status==="failed"||existing.data.status==="finalized"&&existing.data.executions.length>0))return <ErrorState message={existing.data.status==="voided"?"已作废决策不可修改":existing.data.status==="failed"?"执行失败的决策不可修改":"已有实际成交，原始决策已经永久锁定"}/>;
   return <main className="page decision-page"><PageTitle eyebrow={`DECISION NOTE · 0${step+1}`} title={steps[step]} text={existing.data?.recording_mode==="post_trade"?"成交事实已经单独固化。这里补充的判断会保留为成交后的记录，不会被标记成交易前判断。":step===4?"确认后仍可在首笔成交前修改；一旦记录实际成交，原始决策将永久锁定。":"每页只处理一种思考任务，系统会在风险较高时增加追问。"}/><div className="decision-layout"><aside className="stepper"><ol>{steps.map((title,index)=><li className={`${index===step?"active":""} ${index<step?"done":""}`} key={title}><button onClick={()=>setStep(index)}><span>{index<step?"✓":`0${index+1}`}</span>{title}</button></li>)}</ol></aside>
     <form className="sheet decision-sheet" onSubmit={(e)=>e.preventDefault()}>{step===0&&<><SectionTitle index="01" title="这笔交易会改变什么？"/><div className="form-grid"><Field label="决策结构"><select {...register("caseType")}><option value="single_asset">单标的决策</option><option value="rotation">多标的换仓</option><option value="basket">一篮子配置</option><option value="pair_trade">配对交易</option><option value="hedge">主仓与对冲</option><option value="event">事件组合</option><option value="other">其他多标的案例</option></select></Field><Field label="投资案例名称" required><input placeholder="例如：存储周期从 DRAM ETF 换仓美光" {...register("caseTitle")}/></Field></div><div className="action-cards">{Object.entries(actionLabel).map(([value,label])=><label className={current.action===value?"selected":""} key={value}><input type="radio" value={value} {...register("action")}/>{label}</label>)}</div><div className="form-grid"><Field label={current.caseType==="rotation"?"第一个动作标的":"公司 / 标的"} required><DecisionInstrumentPicker company={current.company} symbol={current.symbol} registration={register("company",{required:true})} setValue={setValue}/>{errors.company&&<small className="error-text">请填写标的</small>}</Field><Field label="证券代码"><input placeholder="选择标的后自动填写" {...register("symbol")}/></Field><Field label="决策日期" required><input type="date" {...register("decisionDate")}/></Field><Field label={profile.targetWeightLabel} required><div className="suffix-input"><NumericInput {...register("targetWeight",{setValueAs:optionalNumberFromInput})}/><span>%</span></div></Field></div>{current.caseType!=="single_asset"&&<section className="case-link-card"><div><b>第二个决策动作</b><p>它与第一个动作共享同一套投资理由、风险判断和复盘。</p></div><div className="form-grid"><Field label="动作"><select defaultValue="buy" {...register("legs.1.action")}><option value="buy">新建仓</option><option value="add">加仓</option><option value="reduce">减仓</option><option value="sell">清仓</option><option value="hold">继续持有</option></select></Field><Field label="公司 / 标的" required><input {...register("legs.1.company")}/></Field><Field label="证券代码" required><input {...register("legs.1.symbol")}/></Field><Field label="目标仓位"><div className="suffix-input"><NumericInput {...register("legs.1.targetWeight",{setValueAs:optionalNumberFromInput})}/><span>%</span></div></Field></div></section>}{activeCase&&<section className="case-link-card"><div><b>检测到进行中的投资案例</b><p>{activeCase.title||activeCase.company} · 始于 {activeCase.openedAt}</p></div><div className="form-grid"><Field label="案例归属"><select {...register("caseId",{setValueAs:value=>value||null})}><option value={activeCase.id}>继续当前投资案例</option><option value="">开始新的投资案例</option></select></Field>{current.caseId&&<Field label="与上次决策的关系"><select {...register("relationType")}>{relationTypesByAction[current.action].map(value=><option value={value} key={value}>{relationLabel[value]}</option>)}</select></Field>}</div>{priorDecision&&<p className="case-prior-thesis">上次判断：{priorDecision.answers.thesis||"未填写核心逻辑"}</p>}</section>}</>}
       {step===1&&<><SectionTitle index="02" title={profile.contextTitle}/><SnapshotPreview portfolio={data?.portfolio || null}/><div className="form-grid">{profile.needsFunding&&<Field label={profile.fundingLabel}><textarea rows={4} placeholder={profile.fundingPlaceholder} {...register("answers.fundingSource")}/></Field>}<Field label="机会成本"><textarea rows={4} placeholder={profile.opportunityPlaceholder} {...register("answers.opportunityCost")}/></Field></div>{(current.targetWeight||0)>=20&&<AdaptivePrompt text="目标仓位达到20%以上：为什么这份集中风险是可以承受的？请在机会成本中一并说明。"/>}</>}
@@ -291,8 +313,9 @@ export function DecisionDetailPage() {
   const refresh=async()=>{setMode(null);await client.invalidateQueries({queryKey:["decision",decisionId]});await client.invalidateQueries({queryKey:["bootstrap"]});};
   const progress=d.executionProgress; const profile=decisionFieldProfiles[d.action];
   return <main className="page narrow">
-    <div className="detail-title"><div><p className="eyebrow">DECISION RECORD</p><h1>{d.company}</h1><p>{d.symbol} · {actionLabel[d.action]} · {d.decision_date}</p>{d.status==="draft"?<Link className="text-link" to="/decisions/$decisionId/edit" params={{decisionId:d.id}}>{d.recording_mode==="post_trade"?"补全成交后的决策记录 →":"继续编辑草稿 →"}</Link>:d.status==="finalized"&&!d.executions.length?<Link className="text-link" to="/decisions/$decisionId/edit" params={{decisionId:d.id}}>首笔成交前可修改 →</Link>:null}</div><div className={`status ${d.status}`}>{d.status==="finalized"?(d.executions.length?"已锁定":"待成交"):d.status==="voided"?"已作废":d.recording_mode==="post_trade"?"成交后待补全":"草稿"}</div></div>
+    <div className="detail-title"><div><p className="eyebrow">DECISION RECORD</p><h1>{d.company}</h1><p>{d.symbol} · {actionLabel[d.action]} · {d.decision_date}</p>{d.status==="draft"?<Link className="text-link" to="/decisions/$decisionId/edit" params={{decisionId:d.id}}>{d.recording_mode==="post_trade"?"补全成交后的决策记录 →":"继续编辑草稿 →"}</Link>:d.status==="finalized"&&!d.executions.length?<Link className="text-link" to="/decisions/$decisionId/edit" params={{decisionId:d.id}}>首笔成交前可修改 →</Link>:null}</div><div className={`status ${d.status}`}>{d.status==="finalized"?(d.executions.length?"已锁定":"待成交"):d.status==="failed"?"执行失败":d.status==="voided"?"已作废":d.recording_mode==="post_trade"?"成交后待补全":"草稿"}</div></div>
     {d.status==="voided"&&<AdaptivePrompt text={`这笔正式决策已作废：${d.void_reason||"未填写原因"}`}/>}
+    {d.status==="failed"&&<AdaptivePrompt text={`这笔正式决策执行失败：${d.failure_reason||"未填写原因"}。它仍属于案例历史，可以继续复盘或结束案例。`}/>}
     <div className="detail-grid"><section className="panel record">
       <div className="record-meta"><div><small>{profile.targetWeightLabel}</small><b>{d.target_weight==null?"—":percent(d.target_weight)}</b></div>{profile.needsNextReview&&<div><small>复查日期</small><b>{d.next_review_at||"—"}</b></div>}<div><small>内容指纹</small><b className="hash">{String((d as DecisionDetail & {content_hash?:string}).content_hash||"—").slice(0,12)}</b></div></div>
       {d.investmentCase&&<InvestmentCaseTimeline currentId={d.id} investmentCase={d.investmentCase} decisions={d.caseDecisions}/>}
@@ -308,7 +331,7 @@ export function DecisionDetailPage() {
       {d.action!=="hold"&&<><RecordSection title={profile.executionTitle} text={`价格 ${d.plan_price_min??"—"}–${d.plan_price_max??"—"}；数量 ${d.plan_quantity??"—"}；期限 ${d.execution_deadline??"—"}\n取消条件：${d.cancel_conditions||"—"}`}/><RecordSection title="累计执行" text={`已执行 ${progress.executedQuantity} / ${progress.plannedQuantity??"—"}（${progress.completionPercent==null?"—":percent(progress.completionPercent)}）\n平均价格 ${progress.averagePrice?.toFixed(2)??"—"}；相对计划中点 ${progress.priceDeviationPercent==null?"—":`${progress.priceDeviationPercent>=0?"+":""}${progress.priceDeviationPercent.toFixed(2)}%`}`}/></>}
       <DecisionPortfolioSnapshot portfolio={d.portfolioSnapshot} summary={d.portfolioSummary}/>
     </section><aside className="timeline-panel">
-      {d.status==="finalized"?<div className="timeline-actions"><button className="primary" onClick={()=>setMode("execution")}>＋ 记录成交</button><button className="secondary" onClick={()=>setMode("review")}>＋ 添加复盘</button></div>:d.status==="voided"?<div className="timeline-actions"><button className="secondary" onClick={()=>setMode("review")}>＋ 添加决策复盘</button></div>:<AdaptivePrompt text={d.recording_mode==="post_trade"?"成交事实和组合快照已经保存；请补全决策依据并固化。补充内容会明确保留为成交后记录。":"这仍是草稿。完成必要信息并固化后，才能追加成交和复盘。"}/>}
+      {d.status==="finalized"?<div className="timeline-actions"><button className="primary" onClick={()=>setMode("execution")}>＋ 记录成交</button><button className="secondary" onClick={()=>setMode("review")}>＋ 添加复盘</button></div>:d.status==="voided"||d.status==="failed"?<div className="timeline-actions"><button className="secondary" onClick={()=>setMode("review")}>＋ 添加决策复盘</button></div>:<AdaptivePrompt text={d.recording_mode==="post_trade"?"成交事实和组合快照已经保存；请补全决策依据并固化。补充内容会明确保留为成交后记录。":"这仍是草稿。完成必要信息并固化后，才能追加成交和复盘。"}/>}
       <h3>后续记录</h3>{!d.executions.length&&!d.reviews.length?<p className="muted">尚无成交或复盘。原始决策会保持不变。</p>:<Timeline decision={d}/>}
       {d.status!=="draft"&&<DecisionMaintenance decision={d} onSaved={refresh}/>} {d.status==="finalized"&&<a className="export-link" href={apiUrl(`/api/decisions/${d.id}/export`)}>导出 Markdown ↓</a>}
     </aside></div>{mode&&<EntryModal mode={mode} decision={d} accounts={portfolioQuery.data?.portfolio?.accounts||[]} onClose={()=>setMode(null)} onSaved={refresh}/>}</main>;
@@ -454,7 +477,7 @@ function EntryModal({
             <div className="form-grid">
               <Field label="复盘类型">
                 <select
-                  defaultValue={isExit ? "exit" : decision.status === "voided" ? "event" : "periodic"}
+                  defaultValue={isExit ? "exit" : decision.status === "voided" || decision.status === "failed" ? "event" : "periodic"}
                   {...register("reviewType")}
                 >
                   <option value="periodic">定期复盘</option>
@@ -501,50 +524,7 @@ function EntryModal({
             </Field>
             <h3>分项评分（1–5）</h3>
             <div className="score-grid">
-              <Field label="判断质量">
-                <NumericInput
-                  integer
-                  min="1"
-                  max="5"
-                  defaultValue="3"
-                  {...register("judgmentScore", {
-                    setValueAs: optionalNumberFromInput,
-                  })}
-                />
-              </Field>
-              <Field label="执行质量">
-                <NumericInput
-                  integer
-                  min="1"
-                  max="5"
-                  defaultValue="3"
-                  {...register("executionScore", {
-                    setValueAs: optionalNumberFromInput,
-                  })}
-                />
-              </Field>
-              <Field label="结果质量">
-                <NumericInput
-                  integer
-                  min="1"
-                  max="5"
-                  defaultValue="3"
-                  {...register("resultScore", {
-                    setValueAs: optionalNumberFromInput,
-                  })}
-                />
-              </Field>
-              <Field label="运气影响">
-                <NumericInput
-                  integer
-                  min="1"
-                  max="5"
-                  defaultValue="3"
-                  {...register("luckScore", {
-                    setValueAs: optionalNumberFromInput,
-                  })}
-                />
-              </Field>
+              {[["judgmentScore","判断质量"],["executionScore","执行质量"],["resultScore","结果质量"],["luckScore","运气影响"]].map(([name,label])=><Field label={label} key={name}><select defaultValue="3" {...register(name,{setValueAs:value=>Number(value)})}>{[1,2,3,4,5].map(score=><option value={score} key={score}>{score} 分</option>)}</select></Field>)}
             </div>
           </>
         )}
@@ -567,13 +547,15 @@ function DecisionMaintenance({
   decision: DecisionDetail;
   onSaved: () => void;
 }) {
-  const [mode, setMode] = useState<"void" | "correction" | null>(null);
+  const [mode, setMode] = useState<"void" | "fail" | "correction" | null>(null);
   const [target, setTarget] = useState("");
   const { register, handleSubmit, reset } = useForm<Record<string, unknown>>();
   const mutation = useMutation({
     mutationFn: async (body: Record<string, unknown>) => {
       if (mode === "void")
         return api.voidDecision(decision.id, String(body.reason || ""));
+      if (mode === "fail")
+        return api.failDecision(decision.id,String(body.reason||""));
       const [recordType, recordId] = target.split(":");
       const correctedData =
         recordType === "execution"
@@ -623,10 +605,9 @@ function DecisionMaintenance({
           </button>
         )}
         {decision.status === "finalized" && (
-          <button className="text-link danger" onClick={() => setMode("void")}>
-            作废决策
-          </button>
+          <><button className="text-link danger" onClick={()=>setMode("fail")}>标记执行失败</button><button className="text-link danger" onClick={() => setMode("void")}>作废决策</button></>
         )}
+        {decision.status==="voided"&&<button className="text-link danger" onClick={()=>setMode("fail")}>改标为执行失败</button>}
       </div>
       {mode && (
         <div className="modal-backdrop" onClick={() => setMode(null)}>
@@ -643,7 +624,7 @@ function DecisionMaintenance({
               ×
             </button>
             <p className="eyebrow">AUDIT TRAIL</p>
-            <h2>{mode === "void" ? "作废正式决策" : "追加事实更正"}</h2>
+            <h2>{mode === "void" ? "作废正式决策" : mode==="fail"?"标记决策执行失败":"追加事实更正"}</h2>
             {mode === "correction" && (
               <>
                 <Field label="需要更正的记录" required>
@@ -705,7 +686,7 @@ function DecisionMaintenance({
                 )}
               </>
             )}
-            <Field label={mode === "void" ? "作废原因" : "更正原因"} required>
+            <Field label={mode === "void" ? "作废原因" : mode==="fail"?"执行失败原因":"更正原因"} required>
               <textarea rows={4} {...register("reason")} />
             </Field>
             {mutation.error && <FormError error={mutation.error as Error} />}
@@ -815,9 +796,11 @@ function DecisionList({ decisions }: { decisions: Decision[] }) {
           <span className={`decision-state ${d.status}`}>
             {d.status === "finalized"
               ? "已固化"
-              : d.status === "voided"
-                ? "已作废"
-                : "草稿"}
+              : d.status === "failed"
+                ? "执行失败"
+                : d.status === "voided"
+                  ? "已作废"
+                  : "草稿"}
           </span>
           <div>
             <b>{d.company}</b>
@@ -915,9 +898,11 @@ function CaseDecisionRow({
           <em className={`decision-state ${decision.status}`}>
             {decision.status === "finalized"
               ? "已固化"
-              : decision.status === "voided"
-                ? "已作废"
-                : "草稿"}
+              : decision.status === "failed"
+                ? "执行失败"
+                : decision.status === "voided"
+                  ? "已作废"
+                  : "草稿"}
           </em>
         </header>
         <h3>{decision.decision_date} 的决策</h3>
@@ -952,7 +937,7 @@ function technicalAnalysisText(value:DecisionForm["answers"]["technicalAnalysis"
 function DecisionReview({values,readiness}:{values:DecisionForm;readiness:{ready:boolean;missing:string[];prompts:string[]}}){const profile=decisionFieldProfiles[values.action];return <div className="review"><div className="review-header"><div><span>{values.symbol||"未填写代码"}</span><h2>{values.company||"未命名标的"}</h2></div><b>{actionLabel[values.action]}</b></div><div className="review-metrics"><div><small>{profile.targetWeightLabel}</small><strong>{values.targetWeight==null?"—":percent(values.targetWeight)}</strong></div><div><small>决策日期</small><strong>{values.decisionDate}</strong></div>{profile.needsNextReview&&<div><small>复查日期</small><strong>{values.nextReviewAt||"—"}</strong></div>}</div>{values.caseId&&<RecordSection title={`案例关系 · ${relationLabel[values.relationType]}`} text={values.answers.whatChanged||"首次决策"}/>}<RecordSection title={profile.thesisLabel} text={values.answers.thesis}/><RecordSection title={profile.whyNowLabel} text={values.answers.whyNow}/>{values.answers.technicalAnalysis.enabled&&<RecordSection title="技术分析判断" text={technicalAnalysisText(values.answers.technicalAnalysis)}/>} {profile.needsFunding&&<RecordSection title={profile.fundingLabel} text={values.answers.fundingSource}/>}<RecordSection title="机会成本" text={values.answers.opportunityCost}/><RecordSection title={`${profile.downsideLabel}与${profile.invalidationLabel}`} text={`${values.answers.downside}\n${values.answers.invalidation}`}/><RecordSection title={profile.disciplineLabel} text={values.answers.discipline}/>{values.action!=="hold"&&<RecordSection title={profile.executionTitle} text={`价格 ${values.planPriceMin??"—"}–${values.planPriceMax??"—"}；数量 ${values.planQuantity??"—"}；期限 ${values.executionDeadline??"—"}\n取消条件：${values.cancelConditions||"—"}`}/>} {profile.allowsStopLoss&&values.stopLossPlan.enabled&&<RecordSection title="结构化止损通知" text={`每个交易日正式收盘价低于 ${values.stopLossPlan.threshold??"—"}\n触发动作：${values.stopLossPlan.actionText}\n开始：${values.stopLossPlan.startsOn}${values.stopLossPlan.expiresOn?`；到期：${values.stopLossPlan.expiresOn}`:"；触发前持续有效"}\n邮件通知：${values.stopLossPlan.emailNotification?"已加入":"未加入"}`}/>} {!readiness.ready&&<div className="readiness"><b>固化前还需要完成</b><p>{readiness.missing.join("、")}</p></div>}{readiness.prompts.length>0&&<div className="prompt-summary"><b>系统识别出的思考点</b>{readiness.prompts.map(p=><p key={p}>· {p}</p>)}</div>}</div>}
 function DecisionPortfolioSnapshot({portfolio,summary}:{portfolio:Portfolio|null;summary:string}){const initialCurrency=isCurrencyCode(portfolio?.currency||"")?portfolio!.currency as CurrencyCode:"CNY";const [currency,setCurrency]=useState<CurrencyCode>(initialCurrency);const capabilities=useQuery({queryKey:["market-capabilities"],queryFn:api.marketCapabilities,staleTime:30_000});const fxQuery=useQuery({queryKey:["market-fx"],queryFn:api.marketFx,staleTime:FX_CLIENT_STALE_TIME,enabled:capabilities.data?.capabilities.fx===true});if(!portfolio)return <RecordSection title="决策时组合" text={summary}/>;const allocation=portfolioAllocation(portfolio.accounts,{},currency,fxQuery.data?.ratesPerUsd);const fxMeta=`快照价格 · ${dateLabel(portfolio.created_at)}${fxQuery.data?` · ${fxQuery.data.stale?"过期缓存":fxQuery.data.cached?"本周缓存":"本周更新"}汇率 · ${quoteSourceLabel(fxQuery.data.source)}`:capabilities.data?.capabilities.fx?" · 正在获取汇率":" · 未启用自动汇率"}`;return <section className="decision-portfolio-snapshot"><header><div><h3>决策时组合</h3><p>所有券商合并 · 使用当时冻结的持仓与价格</p></div><select aria-label="决策时组合展示币种" value={currency} onChange={event=>setCurrency(event.target.value as CurrencyCode)}><option>CNY</option><option>HKD</option><option>USD</option></select></header>{allocation.missingRate?<div className="allocation-empty"><h3>暂时无法汇总历史组合</h3><p>{capabilities.data?.capabilities.fx?"正在获取不同币种之间的汇率。":"当前未配置汇率 Provider；可切回快照原币种查看。"}</p></div>:allocation.items.length?<PortfolioDonutChart items={allocation.items} currency={currency} total={allocation.total} fxMeta={fxMeta} variant="compact" showLegend/>:<div className="allocation-empty"><h3>该快照没有可展示的资产</h3></div>}</section>}
 function RecordSection({title,text}:{title:string;text:string}){return <section className="record-section"><h3>{title}</h3><p>{text||"未填写"}</p></section>}
-function InvestmentCaseTimeline({currentId,investmentCase,decisions,variant="detail"}:{currentId:string;investmentCase:NonNullable<DecisionDetail["investmentCase"]>;decisions:Decision[];variant?:"detail"|"list"}){const symbols=investmentCase.instruments?.map(item=>item.symbol).join(" · ")||investmentCase.symbol;return <section className={`case-timeline ${variant}`}><header><div>{variant==="list"?<small>{symbols} · 始于 {investmentCase.openedAt} · {decisions.length} 个具体决策</small>:<small>投资案例</small>} {variant==="list"?<NextLink className="case-title-link" href={`/decisions/cases/${investmentCase.id}`}><b>{investmentCase.title||investmentCase.company}</b></NextLink>:<b>{investmentCase.title||investmentCase.company}</b>}</div><div className="case-timeline-actions"><span className={investmentCase.status}>{investmentCase.status==="active"?"进行中":"已结束"}</span>{variant==="list"&&<NextLink href={`/decisions/cases/${investmentCase.id}`}>查看案例 →</NextLink>}</div></header><div>{decisions.map((decision,index)=><Link className={`${decision.id===currentId?"current ":""}${decision.status}`} to={decision.status==="draft"?"/decisions/$decisionId/edit":"/decisions/$decisionId"} params={{decisionId:decision.id}} key={decision.id}><i>{index+1}</i><span><b>{relationLabel[decision.relation_type]||relationLabel.initial}</b><small>{decision.decision_date} · {decision.legs&&decision.legs.length>1?`${decision.legs.length} 个动作`:actionLabel[decision.action]}{decision.status==="draft"?" · 草稿":decision.status==="voided"?" · 已作废":""}</small></span></Link>)}</div></section>}
+function InvestmentCaseTimeline({currentId,investmentCase,decisions,variant="detail"}:{currentId:string;investmentCase:NonNullable<DecisionDetail["investmentCase"]>;decisions:Decision[];variant?:"detail"|"list"}){const router=useRouter();const symbols=investmentCase.instruments?.map(item=>item.symbol).join(" · ")||investmentCase.symbol;const caseHref=`/decisions/cases/${investmentCase.id}`;const openCase=(target:EventTarget|null)=>{if(variant!=="list"||(target instanceof HTMLElement&&target.closest("a,button,input,select,textarea")))return;router.push(caseHref);};return <section className={`case-timeline ${variant}`} tabIndex={variant==="list"?0:undefined} aria-label={variant==="list"?`打开投资案例 ${investmentCase.title||investmentCase.company}`:undefined} onClick={event=>openCase(event.target)} onKeyDown={event=>{if(variant==="list"&&(event.key==="Enter"||event.key===" ")){event.preventDefault();router.push(caseHref);}}}><header><div>{variant==="list"?<small>{symbols} · 始于 {investmentCase.openedAt} · {decisions.length} 个具体决策</small>:<small>投资案例</small>} {variant==="list"?<NextLink className="case-title-link" href={caseHref}><b>{investmentCase.title||investmentCase.company}</b></NextLink>:<b>{investmentCase.title||investmentCase.company}</b>}</div><div className="case-timeline-actions"><span className={investmentCase.status}>{investmentCase.status==="active"?"进行中":"已结束"}</span>{variant==="list"&&<NextLink href={caseHref}>查看案例 →</NextLink>}</div></header><div>{decisions.map((decision,index)=><Link className={`${decision.id===currentId?"current ":""}${decision.status}`} to={decision.status==="draft"?"/decisions/$decisionId/edit":"/decisions/$decisionId"} params={{decisionId:decision.id}} key={decision.id}><i>{index+1}</i><span><b>{relationLabel[decision.relation_type]||relationLabel.initial}</b><small>{decision.decision_date} · {decision.legs&&decision.legs.length>1?`${decision.legs.length} 个动作`:actionLabel[decision.action]}{decision.status==="draft"?" · 草稿":decision.status==="failed"?" · 执行失败":decision.status==="voided"?" · 已作废":""}</small></span></Link>)}</div></section>}
 function Timeline({decision}:{decision:DecisionDetail}){const items=[...decision.executions.map(e=>({date:String(e.executed_at).slice(0,10),type:"成交",title:`${e.side==="buy"?"买入":"卖出"} ${e.quantity} @ ${e.price} ${e.quote_currency||""}${e.corrected?"（已更正）":""}`,text:[e.settlement_currency&&e.settlement_amount?`结算 ${e.settlement_amount} ${e.settlement_currency}${e.settlement_fx_rate?` · 汇率 ${e.settlement_fx_rate}`:""}`:"",e.fees?`费用 ${e.fees} ${e.fees_currency||e.settlement_currency||""}`:"",String(e.note||"")].filter(Boolean).join("\n")})),...decision.reviews.map(r=>({date:String(r.reviewed_at),type:"复盘",title:`论文${thesisLabel[String(r.thesis_status)]}${r.corrected?"（已更正）":""}`,text:`${r.outcome}\n评分：判断 ${r.judgment_score??"—"} / 执行 ${r.execution_score??"—"} / 结果 ${r.result_score??"—"} / 运气 ${r.luck_score??"—"}`}))].sort((a,b)=>a.date.localeCompare(b.date));return <div className="timeline">{items.map((item,index)=><div key={`${item.type}-${index}`}><i/><small>{item.date} · {item.type}</small><b>{item.title}</b><p>{item.text}</p></div>)}</div>}
 function Loading(){return <main className="page"><div className="loading">正在整理投资记录…</div></main>}
 function ErrorState({message}:{message?:string}){return <main className="page"><div className="error-state"><h2>暂时无法读取数据</h2><p>{message||"请稍后重试"}</p></div></main>}
