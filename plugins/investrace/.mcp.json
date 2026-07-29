@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "investrace": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/scripts/investrace-mcp.mjs"]
+    }
+  }
+}

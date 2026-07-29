@@ -1,0 +1,107 @@
+{
+  "tools": [
+    {
+      "name": "investrace_context",
+      "title": "Get Investrace context",
+      "description": "Read the authenticated portfolio, active and closed cases, reviews, recent decisions, notification capability, and machine-readable quoteFreshness. Returns an error when saved position quotes are not fresh or not_applicable.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "investrace_assets_context",
+      "title": "Get total-assets context",
+      "description": "Read the separate total-assets context for brokerage, bank, wallet, wealth-management, and manual accounts.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "investrace_validate",
+      "title": "Validate an investment decision",
+      "description": "Validate and normalize a proposed decision without saving it. Resolve every readiness.missing item before finalization.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "decision": { "type": "object", "additionalProperties": true } },
+        "required": ["decision"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "investrace_commit",
+      "title": "Save an investment decision",
+      "description": "Save a draft or explicitly finalized decision. The request must include a new idempotencyKey and confirmation; finalized mode requires confirmation.finalize=true. Tool invocation itself is not user consent.",
+      "inputSchema": { "$ref": "#/$defs/requestInput", "$defs": { "requestInput": { "type": "object", "properties": { "request": { "type": "object", "additionalProperties": true } }, "required": ["request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_remind",
+      "title": "Create a scheduled reminder",
+      "description": "Create a future reminder only after the user explicitly requests it. Requires idempotencyKey and confirmation.notification=true.",
+      "inputSchema": { "$ref": "#/$defs/requestInput", "$defs": { "requestInput": { "type": "object", "properties": { "request": { "type": "object", "additionalProperties": true } }, "required": ["request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_execute",
+      "title": "Record a decision-linked execution",
+      "description": "Record an immutable trade execution against one exact finalized decision after separate execution confirmation. Requires decisionId, idempotencyKey, and confirmation.execution=true.",
+      "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "decisionId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["decisionId", "request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_execute_post_trade",
+      "title": "Record a post-trade execution",
+      "description": "Atomically record an immutable execution and create a post_trade draft when no exact finalized decision exists. Requires idempotencyKey and confirmation.execution=true.",
+      "inputSchema": { "$ref": "#/$defs/requestInput", "$defs": { "requestInput": { "type": "object", "properties": { "request": { "type": "object", "additionalProperties": true } }, "required": ["request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_deposit",
+      "title": "Record a cash deposit",
+      "description": "Record an immutable cash-ledger deposit for an exact account after confirmation. Requires idempotencyKey and confirmation.cashDeposit=true.",
+      "inputSchema": { "$ref": "#/$defs/requestInput", "$defs": { "requestInput": { "type": "object", "properties": { "request": { "type": "object", "additionalProperties": true } }, "required": ["request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_asset_value",
+      "title": "Record a manual asset valuation",
+      "description": "Append a manual asset valuation after confirmation. Requires assetId, idempotencyKey, and confirmation.record=true; this is not a realtime quote.",
+      "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "assetId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["assetId", "request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_fail_decision",
+      "title": "Mark a decision failed",
+      "description": "Mark one exact decision failed after authority for the stated reason. Requires decisionId, idempotencyKey, and confirmation.failure=true.",
+      "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "decisionId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["decisionId", "request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_review_case",
+      "title": "Create a case review",
+      "description": "Create a periodic, event, or exit case review after confirmation. Requires caseId, idempotencyKey, and confirmation.review=true.",
+      "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "caseId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["caseId", "request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_close_case",
+      "title": "Close an investment case",
+      "description": "Close an investment case only after the user confirms its logic has ended. Requires caseId, idempotencyKey, and confirmation.closeCase=true.",
+      "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "caseId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["caseId", "request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_merge_cases",
+      "title": "Merge investment cases",
+      "description": "Merge confirmed active source cases into an exact target case. Requires caseId, idempotencyKey, and confirmation.mergeCases=true.",
+      "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "caseId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["caseId", "request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_rename_case",
+      "title": "Rename an investment case",
+      "description": "Rename an exact case to a confirmed logical thesis title. Requires caseId, idempotencyKey, and confirmation.renameCase=true.",
+      "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "caseId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["caseId", "request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    }
+  ]
+}

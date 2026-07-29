@@ -1,0 +1,25 @@
+{
+  "name": "investrace",
+  "version": "0.1.0",
+  "description": "Local-first Investrace Agent API tools and investment-decision workflow",
+  "author": {
+    "name": "Investrace"
+  },
+  "license": "Apache-2.0",
+  "keywords": ["investment", "portfolio", "decision-journal", "mcp"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Investrace",
+    "shortDescription": "Read portfolio context and record confirmed investment actions",
+    "longDescription": "Connects to a running local Investrace service through authenticated MCP tools while preserving per-action confirmation, idempotency, and quote-freshness controls.",
+    "developerName": "Investrace",
+    "category": "Finance",
+    "capabilities": ["Read", "Write"],
+    "defaultPrompt": [
+      "Read my current Investrace portfolio context.",
+      "Validate this investment decision without saving it.",
+      "Help me record a confirmed investment action."
+    ]
+  },
+  "mcpServers": "./.mcp.json"
+}
