@@ -1,14 +1,23 @@
 import { z } from "zod";
 
+export const instrumentTypeSchema = z.enum(["equity", "option", "fund", "bond", "cash", "crypto", "other"]);
+export const contractMultiplierSchema = z.coerce.number().int().positive().max(1_000_000_000);
+
 export const positionSchema = z.object({
   symbol: z.string().trim().min(1),
   name: z.string().trim().min(1),
   quantity: z.coerce.number().min(0),
   costPrice: z.coerce.number().min(0).nullable().optional(),
   price: z.coerce.number().min(0),
+  instrumentType: instrumentTypeSchema.default("equity"),
+  contractMultiplier: contractMultiplierSchema.optional(),
   currency: z.string().trim().min(1).default("CNY"),
   sector: z.string().trim().optional().default(""),
-});
+}).superRefine((value, context) => {
+  if (value.instrumentType === "option" && value.contractMultiplier == null) {
+    context.addIssue({ code: "custom", path: ["contractMultiplier"], message: "期权持仓必须明确填写合约乘数" });
+  }
+}).transform((value) => ({ ...value, contractMultiplier: value.contractMultiplier ?? 1 }));
 
 export const brokerAccountInputSchema = z.object({
   accountKey: z.string().optional(),
@@ -16,6 +25,95 @@ export const brokerAccountInputSchema = z.object({
   cashValue: z.coerce.number().min(0),
   cashCurrency: z.string().trim().min(1),
   positions: z.array(positionSchema),
+});
+
+export const assetAccountTypeSchema = z.enum([
+  "brokerage",
+  "bank",
+  "digital_wallet",
+  "wealth_management",
+  "other",
+]);
+export const assetValuationModeSchema = z.enum(["market_mixed", "manual"]);
+export const manualAssetTypeSchema = z.enum([
+  "cash_balance",
+  "term_deposit",
+  "wealth_product",
+  "receivable",
+  "other",
+]);
+export const supportedAssetCurrencySchema = z.enum(["CNY", "HKD", "USD"]);
+
+export const assetAccountCreateSchema = z.object({
+  accountKey: z.string().trim().min(1).max(120).optional(),
+  accountType: assetAccountTypeSchema,
+  institution: z.string().trim().max(120).default(""),
+  name: z.string().trim().min(1).max(120),
+  baseCurrency: supportedAssetCurrencySchema.default("CNY"),
+  includeInTotalAssets: z.boolean().default(true),
+  staleAfterDays: z.coerce.number().int().min(1).max(3650).nullable().optional(),
+  sortOrder: z.coerce.number().int().min(0).default(0),
+}).transform((value) => ({
+  ...value,
+  valuationMode: value.accountType === "brokerage" ? "market_mixed" as const : "manual" as const,
+}));
+
+export const assetAccountUpdateSchema = z.object({
+  institution: z.string().trim().max(120).optional(),
+  name: z.string().trim().min(1).max(120).optional(),
+  baseCurrency: supportedAssetCurrencySchema.optional(),
+  includeInTotalAssets: z.boolean().optional(),
+  staleAfterDays: z.coerce.number().int().min(1).max(3650).nullable().optional(),
+  sortOrder: z.coerce.number().int().min(0).optional(),
+}).refine((value) => Object.keys(value).length > 0, "至少需要修改一个字段");
+
+export const manualAssetCreateSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  assetType: manualAssetTypeSchema,
+  currency: supportedAssetCurrencySchema,
+  note: z.string().trim().max(500).default(""),
+  initialValue: z.coerce.number().min(0).optional(),
+  asOf: z.string().datetime().optional(),
+});
+
+export const manualAssetUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  assetType: manualAssetTypeSchema.optional(),
+  currency: supportedAssetCurrencySchema.optional(),
+  note: z.string().trim().max(500).optional(),
+}).refine((value) => Object.keys(value).length > 0, "至少需要修改一个字段");
+
+export const manualAssetValuationInputSchema = z.object({
+  value: z.coerce.number().min(0),
+  currency: supportedAssetCurrencySchema,
+  asOf: z.string().datetime(),
+  note: z.string().trim().max(500).default(""),
+  idempotencyKey: z.string().trim().min(8).max(200).optional(),
+});
+
+export const manualAssetImportItemSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  assetType: manualAssetTypeSchema.default("cash_balance"),
+  value: z.coerce.number().min(0),
+  currency: supportedAssetCurrencySchema,
+  asOf: z.string().datetime(),
+  note: z.string().trim().max(500).default(""),
+});
+
+export const manualAssetImportPreviewSchema = z.object({
+  accountId: z.string().trim().min(1),
+  text: z.string().trim().min(1).max(200_000),
+});
+
+export const manualAssetImportCommitSchema = z.object({
+  accountId: z.string().trim().min(1),
+  items: z.array(manualAssetImportItemSchema).min(1).max(500),
+  idempotencyKey: z.string().trim().min(8).max(200),
+  confirmation: z.object({ import: z.literal(true) }),
+});
+
+export const brokerageAccountUpdateSchema = brokerAccountInputSchema.extend({
+  expectedPortfolioVersion: z.string().trim().min(1),
 });
 
 export const portfolioInputSchema = z.object({
@@ -252,6 +350,8 @@ export const executionInputSchema = z.object({
   executedAt: z.string().min(1),
   price: z.coerce.number().positive(),
   quantity: z.coerce.number().positive(),
+  instrumentType: instrumentTypeSchema.default("equity"),
+  contractMultiplier: contractMultiplierSchema.optional(),
   fees: z.coerce.number().min(0).default(0),
   quoteCurrency: z.string().trim().min(1).optional(),
   settlementCurrency: z.string().trim().min(1).optional(),
@@ -262,10 +362,11 @@ export const executionInputSchema = z.object({
   contractNote: stockConnectContractNoteSchema.optional(),
   note: z.string().default(""),
 }).superRefine((value,context)=>{
+  if(value.instrumentType==="option"&&value.contractMultiplier==null)context.addIssue({code:"custom",path:["contractMultiplier"],message:"期权成交必须明确填写合约乘数"});
   if(value.settlementAmount!=null&&value.settlementFxRate!=null)context.addIssue({code:"custom",path:["settlementAmount"],message:"精确结算金额与结算汇率只能填写一种"});
   if(value.stockConnect&&!value.contractNote)context.addIssue({code:"custom",path:["contractNote"],message:"港股通成交需要填写券商和交割单原始字段"});
   if(value.contractNote&&!value.stockConnect)context.addIssue({code:"custom",path:["stockConnect"],message:"提交港股通交割单时必须启用港股通模式"});
-});
+}).transform(value=>({...value,contractMultiplier:value.contractMultiplier??1}));
 
 export const agentExecutionInputSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(200),
@@ -289,6 +390,15 @@ export const agentPostTradeExecutionInputSchema = z.object({
   if (!value.confirmation.execution) {
     context.addIssue({ code: "custom", path: ["confirmation", "execution"], message: "补录成交并更新持仓前必须取得用户明确确认" });
   }
+});
+
+export const agentExecutionCorrectionInputSchema=z.object({
+  idempotencyKey:z.string().trim().min(8).max(200),
+  confirmation:z.object({executionCorrection:z.literal(true)}),
+  reason:z.string().trim().min(1).max(1000),
+  correctedExecution:executionInputSchema.superRefine((value,context)=>{
+    if(!value.accountKey)context.addIssue({code:"custom",path:["accountKey"],message:"成交更正必须明确券商账户"});
+  }),
 });
 
 export const cashDepositInputSchema=z.object({
@@ -376,12 +486,90 @@ export const mergeInvestmentCasesInputSchema = z.object({
   confirmed: z.literal(true),
 });
 
+export const disciplineCategorySchema = z.enum([
+  "entry",
+  "exit",
+  "position_sizing",
+  "risk",
+  "options",
+  "process",
+  "psychology",
+  "other",
+]);
+export const disciplineApplicabilitySchema = z.object({
+  scenarios: z.array(z.string().trim().min(1).max(120)).max(30).default([]),
+  instrumentTypes: z.array(z.enum(["equity", "option", "fund", "bond", "cash", "crypto", "other"])).max(20).default([]),
+  symbols: z.array(z.string().trim().min(1).max(40)).max(50).default([]),
+  caseTypes: z.array(investmentCaseTypeSchema).max(20).default([]),
+});
+export const disciplineContentSchema = z.object({
+  name: z.string().trim().min(2).max(160),
+  category: disciplineCategorySchema,
+  normalizedRule: z.string().trim().min(5).max(4000),
+  rationale: z.string().trim().min(1).max(8000),
+  applicability: disciplineApplicabilitySchema.default({
+    scenarios: [],
+    instrumentTypes: [],
+    symbols: [],
+    caseTypes: [],
+  }),
+  triggerConditions: z.string().trim().min(1).max(4000),
+  prohibitedActions: z.string().trim().min(1).max(4000),
+  exceptions: z.string().trim().max(4000).default(""),
+  confidence: z.coerce.number().min(0).max(1),
+});
+export const disciplineEvidenceInputSchema = z.object({
+  evidenceType: z.enum(["case", "decision", "review"]),
+  evidenceId: z.string().uuid(),
+  relation: z.enum(["source", "supports", "contradicts", "validation"]).default("source"),
+  note: z.string().trim().max(2000).default(""),
+});
+export const disciplineAssessmentInputSchema = z.object({
+  caseId: z.string().uuid().nullable().optional(),
+  decisionId: z.string().uuid().nullable().optional(),
+  reviewId: z.string().uuid().nullable().optional(),
+  outcome: z.enum(["compliant", "violated", "not_applicable"]),
+  note: z.string().trim().min(1).max(4000),
+  assessedAt: z.string().datetime({ offset: true }),
+}).superRefine((value, context) => {
+  if (!value.decisionId && !value.reviewId) {
+    context.addIssue({ code: "custom", path: ["decisionId"], message: "纪律检查必须关联决策或复盘" });
+  }
+});
+
 const agentMutationBaseSchema=z.object({idempotencyKey:z.string().trim().min(8).max(200)});
 export const agentCaseReviewInputSchema=agentMutationBaseSchema.extend({confirmation:z.object({review:z.literal(true)}),review:caseReviewInputSchema});
 export const agentFailDecisionInputSchema=agentMutationBaseSchema.extend({confirmation:z.object({failure:z.literal(true)}),reason:z.string().trim().min(1)});
 export const agentCloseInvestmentCaseInputSchema=agentMutationBaseSchema.extend({confirmation:z.object({closeCase:z.literal(true)})});
 export const agentMergeInvestmentCasesInputSchema=agentMutationBaseSchema.extend({confirmation:z.object({mergeCases:z.literal(true)}),merge:mergeInvestmentCasesInputSchema.omit({confirmed:true})});
 export const agentRenameInvestmentCaseInputSchema=agentMutationBaseSchema.extend({confirmation:z.object({renameCase:z.literal(true)}),title:z.string().trim().min(2).max(200)});
+export const agentDisciplineSaveInputSchema=agentMutationBaseSchema.extend({
+  confirmation:z.object({saveDiscipline:z.literal(true)}),
+  discipline:disciplineContentSchema,
+});
+export const agentDisciplineTransitionInputSchema=agentMutationBaseSchema.extend({
+  confirmation:z.object({
+    activate:z.boolean().optional(),
+    deprecate:z.boolean().optional(),
+    supersede:z.boolean().optional(),
+  }),
+  action:z.enum(["activate","deprecate","supersede"]),
+  reason:z.string().trim().min(1).max(2000),
+  replacement:disciplineContentSchema.optional(),
+}).superRefine((value,context)=>{
+  const field=value.action==="activate"?"activate":value.action==="deprecate"?"deprecate":"supersede";
+  if(value.confirmation[field]!==true)context.addIssue({code:"custom",path:["confirmation",field],message:"变更纪律状态前必须取得该操作的明确确认"});
+  if(value.action==="supersede"&&!value.replacement)context.addIssue({code:"custom",path:["replacement"],message:"替代纪律必须提供新版本内容"});
+  if(value.action!=="supersede"&&value.replacement)context.addIssue({code:"custom",path:["replacement"],message:"只有替代操作可以提供新版本内容"});
+});
+export const agentDisciplineEvidenceInputSchema=agentMutationBaseSchema.extend({
+  confirmation:z.object({linkEvidence:z.literal(true)}),
+  evidence:disciplineEvidenceInputSchema,
+});
+export const agentDisciplineAssessmentInputSchema=agentMutationBaseSchema.extend({
+  confirmation:z.object({assessment:z.literal(true)}),
+  assessment:disciplineAssessmentInputSchema,
+});
 
 export const correctionInputSchema = z.object({
   recordType: z.enum(["execution", "review"]),
@@ -394,16 +582,27 @@ export const voidDecisionInputSchema = z.object({ reason: z.string().trim().min(
 export const failDecisionInputSchema = z.object({ reason: z.string().trim().min(1) });
 
 export type PortfolioInput = z.infer<typeof portfolioInputSchema>;
+export type AssetAccountCreateInput = z.infer<typeof assetAccountCreateSchema>;
+export type AssetAccountUpdateInput = z.infer<typeof assetAccountUpdateSchema>;
+export type ManualAssetCreateInput = z.infer<typeof manualAssetCreateSchema>;
+export type ManualAssetValuationInput = z.infer<typeof manualAssetValuationInputSchema>;
+export type ManualAssetImportItem = z.infer<typeof manualAssetImportItemSchema>;
+export type ManualAssetImportPreview = z.infer<typeof manualAssetImportPreviewSchema>;
+export type ManualAssetImportCommit = z.infer<typeof manualAssetImportCommitSchema>;
 export type DecisionInput = z.infer<typeof decisionInputSchema>;
 export type DecisionLegInput = z.infer<typeof decisionLegInputSchema>;
 export type AgentDecisionCommitInput = z.infer<typeof agentDecisionCommitInputSchema>;
 export type ExecutionInput = z.infer<typeof executionInputSchema>;
+export type AgentExecutionCorrectionInput = z.infer<typeof agentExecutionCorrectionInputSchema>;
 export type AgentExecutionInput = z.infer<typeof agentExecutionInputSchema>;
 export type AgentPostTradeExecutionInput = z.infer<typeof agentPostTradeExecutionInputSchema>;
 export type AgentDraftCleanupInput = z.infer<typeof agentDraftCleanupInputSchema>;
 export type ReviewInput = z.infer<typeof reviewInputSchema>;
 export type CaseReviewInput = z.infer<typeof caseReviewInputSchema>;
 export type AgentCaseReviewInput = z.infer<typeof agentCaseReviewInputSchema>;
+export type DisciplineContent = z.infer<typeof disciplineContentSchema>;
+export type DisciplineEvidenceInput = z.infer<typeof disciplineEvidenceInputSchema>;
+export type DisciplineAssessmentInput = z.infer<typeof disciplineAssessmentInputSchema>;
 export type CorrectionInput = z.infer<typeof correctionInputSchema>;
 export type NotificationRuleInput = z.infer<typeof notificationRuleInputSchema>;
 export type ScheduledOnceNotificationInput = z.infer<typeof scheduledOnceNotificationInputSchema>;

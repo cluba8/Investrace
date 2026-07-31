@@ -31,8 +31,10 @@
 | 🧩 | **投资案例与决策链** | 把同一标的、同一上下文中的买入、加仓、减仓、持有和退出组织在一起 |
 | 🔒 | **不可变决策快照** | 固化决策时保存完整持仓语境和内容指纹，防止事后改写判断 |
 | 📊 | **实时风险暴露与持仓快照** | 接入实时盘面数据计算组合风险暴露，并为每次正式决策保存当时的完整持仓快照 |
+| 🏦 | **独立总资产管理** | 分账户维护券商、银行、支付宝、微信和理财资产；手工余额保留更新时间与历史，总资产配置图与投资组合配置图分离 |
 | 🔄 | **成交与组合联动** | 补录成交后更新持仓、成本和券商现金，并生成新的组合快照 |
 | 🔔 | **行动与提醒** | 支持收盘价规则和一次性定时邮件提醒，但绝不自动执行交易 |
+| 🛡️ | **投资纪律与经验库** | 把跨案例规则独立版本化，追溯来源，并记录后续决策中的遵守、违反或不适用 |
 | 🤖 | **Agent API 与 Skill** | 在与agent讨论决策后让 Agent 直接记录决策、成交和提醒 |
 
 > [!IMPORTANT]
@@ -53,6 +55,8 @@
 <p align="center"><sub>在成交前明确风险证伪条件、退出纪律和执行计划</sub></p>
 
 ## 🚀 三分钟启动
+
+如果目标是从零完成服务启动、MCP 安装、首次授权和验证，请直接按唯一的权威流程执行：[新用户端到端安装指南](plugins/investrace/GETTING_STARTED.md)。
 
 ### 环境要求
 
@@ -95,16 +99,16 @@ Windows PowerShell 中使用 `Copy-Item .env.example .env.local` 代替 `cp`。W
 
 然后打开：
 
-- Web：<http://127.0.0.1:4174>
-- API：<http://127.0.0.1:8798>
+- 开发 Web：<http://127.0.0.1:4175>
+- 开发 API：<http://127.0.0.1:8799>
 
-首次启动会自动创建 SQLite 数据库：
+开发模式首次启动会自动创建与生产隔离的 SQLite 数据库：
 
 ```text
-data/investrace.sqlite
+data-development/investrace.sqlite
 ```
 
-如果目录中已有旧版 `data/investment-journal.sqlite`，系统会继续使用旧文件，不会创建一个空的新数据库。
+生产模式使用 4174/8798 和 `data/investrace.sqlite`；完整启动命令与旧数据库兼容规则见[新用户端到端安装指南](plugins/investrace/GETTING_STARTED.md)。
 
 ## 🧭 第一次使用
 
@@ -130,11 +134,29 @@ flowchart LR
 
 ### 4. 交易后补录成交
 
-从具体决策中记录实际券商、买卖方向、成交时间、价格、数量和费用。系统会更新对应账户的持仓、加权成本和现金，并保留前后两个组合快照。
+从具体决策中记录实际券商、买卖方向、成交时间、价格、数量、工具类型、合约乘数和费用。期权数量表示张数，本金按 `价格 × 张数 × 合约乘数` 计算；系统会更新对应账户的持仓、加权成本和现金，并保留前后两个组合快照。
 
 ### 5. 回到案例中复盘
 
 同一上下文中的后续决策会进入同一个投资案例。案例页按时间展示完整决策链，可以回看判断如何加强、减弱、失效或最终退出。
+
+### 6. 管理银行、支付与理财账户
+
+“资产管理”与“投资组合”使用两个独立口径：
+
+- 投资组合只管理券商现金和证券持仓，继续使用行情刷新、成交、股息与决策快照；
+- 资产管理按稳定账户分别维护券商、银行、支付宝/微信、理财及其他资金账户；
+- 银行余额和理财估值由用户手工追加，每条记录保留数据日期和录入时间，不伪装成实时行情；
+- 总资产配置饼图按账户类型或具体账户展示，和证券投资组合配置图互不混用；
+- 多币种缺少汇率或手工数据过期时，会返回明确的问题明细，不静默形成错误总额。
+
+手工账户详情支持本机 CSV 草稿导入。推荐表头为 `名称,金额,币种,日期,类型,备注`；文件先在本机预览，只有用户确认后才追加资产与估值历史。
+
+### 7. 把复盘经验提升为投资纪律
+
+“投资纪律”是跨案例复用的规则；案例复盘里的 `lessons` 仍是当次复盘的原始经验。进入“投资纪律”创建草稿，关联来源案例、决策或复盘，经独立确认后激活。后续决策和复盘可记录 `compliant`、`violated` 或 `not_applicable`。
+
+纪律不会被硬删除。修改会创建新版本，废止与替代关系、验证次数和最近验证时间都会保留。系统或 Agent 的建议不会未经确认自动升级为有效纪律。
 
 ## 🔐 数据与隐私
 
@@ -273,31 +295,20 @@ SMTP_PASS=replace-with-app-password
 
 ### 🤖 Codex 与其他 Agent
 
-仓库包含 [`investrace` Skill](.agents/skills/investrace/SKILL.md)。Codex 在本仓库中工作时可以通过类似请求触发它：
+仓库包含可安装、版本化的 [`Investrace MCP 插件`](plugins/investrace/README.md)。安装后的 Agent 通过原生 `investrace_*` 工具工作，不依赖本源码仓库的位置或调用者当前目录：
 
 ```text
 使用 Investrace 记录我们刚才讨论的投资决策。
 把这笔已经成交的交易补录到对应决策。
 明天下午三点提醒我复核这项计划。
+查询适用于隔夜利好和期权入场的有效纪律。
 ```
 
-第一次调用会打开本地“Agent 访问”页面。用户批准一次完整服务访问后，不需要手工复制 Token。固化决策和补录每笔成交仍分别需要明确确认；在决策语境中，用户明确说“提醒我”或“创建提醒”本身就是邮件提醒授权，不再另行索要发送确认。
+安装、开发服务 8799 覆盖、项目级安装范围、新会话加载、首次浏览器授权、`quoteFreshness` 验证、配置冲突处理和卸载均集中在[新用户端到端安装指南](plugins/investrace/GETTING_STARTED.md)。写操作仍由服务端强制逐操作确认、精确确认字段和幂等键；MCP 工具注解不会降低授权要求。
 
-也可以直接运行确定性的客户端：
+仓库内 `.agents/skills/investrace/scripts/investrace-client.mjs` 仅保留为开发诊断后备，不再是消费者的日常入口。
 
-```bash
-node .agents/skills/investrace/scripts/investrace-client.mjs context
-```
-
-将仓库内的最新 Skill 安全同步到 Codex 当前用户目录（只更新 Investrace Skill 的四个已知文件，不删除目标目录中的其他内容）：
-
-```bash
-./scripts/install-codex-skill.sh
-```
-
-默认目标是 `$HOME/.codex/skills/investrace`；可通过 `INVESTRACE_CODEX_SKILLS_ROOT` 指定另一个本地 Skills 根目录。脚本同步后会用 `cmp` 验证 `SKILL.md` 和 `references/api.md` 与仓库版本完全一致。
-
-完整契约见 [Agent API OpenAPI](openapi/agent-api.yaml)。新的客户端变量使用 `INVESTRACE_*` 前缀，旧的 `INVESTMENT_JOURNAL_*` 名称仍作为兼容别名。
+纪律的查询、验证、版本、状态、来源与合规写入同样使用独立确认和幂等审计；`investrace_context` 只返回紧凑的有效纪律摘要，完整内容应按场景或工具类型查询。完整契约见 [Agent API OpenAPI](openapi/agent-api.yaml)。新的客户端变量使用 `INVESTRACE_*` 前缀，旧的 `INVESTMENT_JOURNAL_*` 名称仍作为兼容别名。
 
 ## 🏗️ 生产运行
 
@@ -370,6 +381,7 @@ npm run build
 - `db/schema.ts`：Drizzle 数据模型
 - `drizzle/`：SQLite 数据库迁移
 - `.agents/skills/investrace/`：Agent Skill、客户端和 API 参考
+- `plugins/investrace/`：自包含 MCP 插件、workspace 安装器、工具 schema 和安装文档
 - `openapi/market-data-provider.yaml`：外部数据 Provider 的公开 HTTP 契约
 
 贡献约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。

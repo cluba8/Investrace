@@ -3,7 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import fastifyStatic from "@fastify/static";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { and, countDistinct, desc, eq, getTableColumns, inArray, isNull } from "drizzle-orm";
 import * as schema from "../db/schema";
 import {
@@ -18,6 +18,7 @@ import {
   exposureAssignmentSchema,
   agentDraftCleanupInputSchema,
   agentExecutionInputSchema,
+  agentExecutionCorrectionInputSchema,
   agentPostTradeExecutionInputSchema,
   agentScheduledNotificationInputSchema,
   agentDecisionCommitInputSchema,
@@ -29,6 +30,11 @@ import {
   agentCloseInvestmentCaseInputSchema,
   agentMergeInvestmentCasesInputSchema,
   agentRenameInvestmentCaseInputSchema,
+  agentDisciplineSaveInputSchema,
+  agentDisciplineTransitionInputSchema,
+  agentDisciplineEvidenceInputSchema,
+  agentDisciplineAssessmentInputSchema,
+  disciplineContentSchema,
   decisionInputSchema,
   executionInputSchema,
   notificationRuleInputSchema,
@@ -36,6 +42,15 @@ import {
   webPushSubscriptionInputSchema,
   smtpSettingsInputSchema,
   llmSettingsInputSchema,
+  assetAccountCreateSchema,
+  assetAccountUpdateSchema,
+  manualAssetCreateSchema,
+  manualAssetImportCommitSchema,
+  manualAssetImportItemSchema,
+  manualAssetImportPreviewSchema,
+  manualAssetUpdateSchema,
+  manualAssetValuationInputSchema,
+  brokerageAccountUpdateSchema,
   portfolioInputSchema,
   reviewInputSchema,
   caseReviewInputSchema,
@@ -48,6 +63,7 @@ import {
   type DecisionInput,
   type DecisionLegInput,
   type ExecutionInput,
+  type ManualAssetImportItem,
   type PortfolioInput,
 } from "../packages/contracts/src";
 import {
@@ -61,12 +77,32 @@ import {
 import { latestSnapshot, LOCAL_OWNER, openDatabase, snapshotById, snapshotHistory, snapshotSummary, type AppDatabase } from "./db";
 import { sendEmail } from "./email";
 import { notificationRuntimeStatus, processNotificationRules, type NotificationDependencies } from "./notifications";
-import { createMarketDataProvider, type MarketDataFx, type MarketDataProvider } from "./market-data";
+import { createMarketDataProvider, type MarketDataFx, type MarketDataProvider, type MarketDataQuote } from "./market-data";
 import { recognizePortfolioImage } from "./portfolio-ocr";
 import { saveSmtpSettings, smtpSettingsView } from "./smtp-config";
 import { llmSettingsView, saveLlmSettings } from "./llm-config";
 import { describeWebPushError, isExpiredPushSubscriptionError, sendWebPush, webPushRuntimeStatus } from "./web-push";
 import { ensureLocalWebPushConfiguration } from "./web-push-config";
+import {
+  assetAccountsView,
+  backfillBrokerageSnapshotLinks,
+  ensureBrokerageAssetAccounts,
+  insertTotalAssetSnapshot,
+  totalAssetHistory,
+  totalAssetsOverview,
+  type AssetCurrency,
+  type AssetFx,
+} from "./assets";
+import {
+  assessDiscipline,
+  disciplineContext,
+  DisciplineError,
+  getDisciplineDetail,
+  linkDisciplineEvidence,
+  listDisciplines,
+  saveDiscipline,
+  transitionDiscipline,
+} from "./disciplines";
 
 type BuildAppOptions = {
   databasePath?: string;
@@ -76,6 +112,8 @@ type BuildAppOptions = {
   portfolioCloseWorker?: boolean;
   notificationDependencies?: NotificationDependencies;
   marketDataProvider?: MarketDataProvider;
+  agentQuoteNow?: () => Date;
+  agentQuoteMaxAgeMs?: number;
   marketFxFetcher?: () => Promise<MarketFxPayload>;
   marketFxNow?: () => Date;
   agentApiToken?: string;
@@ -92,6 +130,8 @@ export async function buildApp(options: BuildAppOptions = {}) {
   const db = connection.db;
   const owner = LOCAL_OWNER;
   const marketData = options.marketDataProvider ?? createMarketDataProvider();
+  const agentQuoteNow=options.agentQuoteNow||(()=>new Date());
+  const agentQuoteMaxAgeMs=options.agentQuoteMaxAgeMs??5*60_000;
   const agentApiToken = options.agentApiToken ?? process.env.AGENT_API_TOKEN ?? "";
   const agentApiAllowRemote = options.agentApiAllowRemote ?? process.env.AGENT_API_ALLOW_REMOTE === "true";
   const agentPairingUiOrigin = String(options.agentPairingUiOrigin ?? process.env.AGENT_PAIRING_UI_ORIGIN ?? "http://127.0.0.1:4174").replace(/\/$/, "");
@@ -127,7 +167,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
     notificationTimer=setInterval(run,2*60_000);notificationTimer.unref();setTimeout(run,2_000).unref();
   }
   if(options.portfolioCloseWorker){
-    const schedule=()=>{portfolioCloseTimer=setTimeout(async()=>{try{await recordPortfolioDailyClose(db,owner,new Date());}catch(error){app.log.error(error,"portfolio daily close failed");}schedule();},millisecondsUntilShanghaiMidnight(new Date()));portfolioCloseTimer.unref();};schedule();
+    const schedule=()=>{portfolioCloseTimer=setTimeout(async()=>{try{await recordPortfolioDailyClose(db,owner,new Date());await recordCurrentTotalAssetsSnapshot(db,owner,marketFxNow,"daily_close");}catch(error){app.log.error(error,"portfolio daily close failed");}schedule();},millisecondsUntilShanghaiMidnight(new Date()));portfolioCloseTimer.unref();};schedule();
   }
   app.addHook("onClose", async()=>{if(notificationTimer)clearInterval(notificationTimer);if(portfolioCloseTimer)clearTimeout(portfolioCloseTimer);});
 
@@ -537,9 +577,88 @@ export async function buildApp(options: BuildAppOptions = {}) {
     return { id: token.id, status: "revoked", revokedAt };
   });
 
+  app.get<{Querystring:{status?:string;category?:string;scenario?:string;instrumentType?:string;symbol?:string}}>("/api/disciplines",async(request)=>{
+    return listDisciplines(db,owner,{...request.query,limit:200});
+  });
+  app.get<{Params:{id:string}}>("/api/disciplines/:id",async(request,reply)=>{
+    try{return await getDisciplineDetail(db,owner,request.params.id);}catch(error){return disciplineErrorReply(reply,error);}
+  });
+  app.post("/api/disciplines/validate",async(request,reply)=>{
+    const parsed=disciplineContentSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"纪律内容不完整",code:"discipline_invalid",issues:parsed.error.issues});
+    return {valid:true,discipline:parsed.data,automaticActivation:false};
+  });
+  app.post("/api/disciplines",async(request,reply)=>{
+    const parsed=agentDisciplineSaveInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"保存纪律前必须确认完整内容",code:"discipline_invalid",issues:parsed.error.issues});
+    try{return reply.code(201).send(await saveDiscipline(db,owner,parsed.data.discipline,{clientId:"local-ui",idempotencyKey:parsed.data.idempotencyKey,operation:"discipline.create"}));}catch(error){return disciplineErrorReply(reply,error);}
+  });
+  app.put<{Params:{id:string}}>("/api/disciplines/:id",async(request,reply)=>{
+    const parsed=agentDisciplineSaveInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"保存纪律新版本前必须确认完整内容",code:"discipline_invalid",issues:parsed.error.issues});
+    try{return await saveDiscipline(db,owner,parsed.data.discipline,{clientId:"local-ui",idempotencyKey:parsed.data.idempotencyKey,operation:"discipline.version.create"},request.params.id);}catch(error){return disciplineErrorReply(reply,error);}
+  });
+  app.post<{Params:{id:string}}>("/api/disciplines/:id/transition",async(request,reply)=>{
+    const parsed=agentDisciplineTransitionInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"纪律状态变更请求不完整",code:"discipline_invalid",issues:parsed.error.issues});
+    try{return await transitionDiscipline(db,owner,request.params.id,parsed.data,{clientId:"local-ui",idempotencyKey:parsed.data.idempotencyKey,operation:`discipline.${parsed.data.action}`});}catch(error){return disciplineErrorReply(reply,error);}
+  });
+  app.post<{Params:{id:string}}>("/api/disciplines/:id/evidence",async(request,reply)=>{
+    const parsed=agentDisciplineEvidenceInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"纪律来源关联请求不完整",code:"discipline_invalid",issues:parsed.error.issues});
+    try{return reply.code(201).send(await linkDisciplineEvidence(db,owner,request.params.id,parsed.data.evidence,{clientId:"local-ui",idempotencyKey:parsed.data.idempotencyKey,operation:"discipline.evidence.link"}));}catch(error){return disciplineErrorReply(reply,error);}
+  });
+  app.post<{Params:{id:string}}>("/api/disciplines/:id/assessments",async(request,reply)=>{
+    const parsed=agentDisciplineAssessmentInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"纪律检查请求不完整",code:"discipline_invalid",issues:parsed.error.issues});
+    try{return reply.code(201).send(await assessDiscipline(db,owner,request.params.id,parsed.data.assessment,{clientId:"local-ui",idempotencyKey:parsed.data.idempotencyKey,operation:"discipline.assessment.create"}));}catch(error){return disciplineErrorReply(reply,error);}
+  });
+
+  app.get<{Querystring:{status?:string;category?:string;scenario?:string;instrumentType?:string;symbol?:string}}>("/api/agent/v1/disciplines",async(request)=>{
+    return listDisciplines(db,owner,{...request.query,limit:100});
+  });
+  app.get<{Params:{id:string}}>("/api/agent/v1/disciplines/:id",async(request,reply)=>{
+    try{return await getDisciplineDetail(db,owner,request.params.id);}catch(error){return disciplineErrorReply(reply,error);}
+  });
+  app.post("/api/agent/v1/disciplines/validate",async(request,reply)=>{
+    const parsed=disciplineContentSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"纪律内容不完整",code:"discipline_invalid",issues:parsed.error.issues});
+    return {valid:true,discipline:parsed.data,automaticActivation:false};
+  });
+  app.post("/api/agent/v1/disciplines",async(request,reply)=>{
+    if(!agentCan(agentRequestScopes.get(request),"discipline:write"))return reply.code(403).send({error:"当前 Agent 授权不包含纪律写入",code:"agent_scope_required",requiredScope:"journal:full_access"});
+    const parsed=agentDisciplineSaveInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"Agent 纪律保存请求不完整",code:"agent_request_invalid",issues:parsed.error.issues});
+    try{return reply.code(201).send(await saveDiscipline(db,owner,parsed.data.discipline,{clientId:agentClientId(request.headers["x-agent-client-id"]),idempotencyKey:parsed.data.idempotencyKey,operation:"discipline.create"}));}catch(error){return disciplineErrorReply(reply,error);}
+  });
+  app.put<{Params:{id:string}}>("/api/agent/v1/disciplines/:id",async(request,reply)=>{
+    if(!agentCan(agentRequestScopes.get(request),"discipline:write"))return reply.code(403).send({error:"当前 Agent 授权不包含纪律写入",code:"agent_scope_required",requiredScope:"journal:full_access"});
+    const parsed=agentDisciplineSaveInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"Agent 纪律版本请求不完整",code:"agent_request_invalid",issues:parsed.error.issues});
+    try{return await saveDiscipline(db,owner,parsed.data.discipline,{clientId:agentClientId(request.headers["x-agent-client-id"]),idempotencyKey:parsed.data.idempotencyKey,operation:"discipline.version.create"},request.params.id);}catch(error){return disciplineErrorReply(reply,error);}
+  });
+  app.post<{Params:{id:string}}>("/api/agent/v1/disciplines/:id/transition",async(request,reply)=>{
+    if(!agentCan(agentRequestScopes.get(request),"discipline:write"))return reply.code(403).send({error:"当前 Agent 授权不包含纪律状态变更",code:"agent_scope_required",requiredScope:"journal:full_access"});
+    const parsed=agentDisciplineTransitionInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"Agent 纪律状态变更请求不完整",code:"agent_request_invalid",issues:parsed.error.issues});
+    try{return await transitionDiscipline(db,owner,request.params.id,parsed.data,{clientId:agentClientId(request.headers["x-agent-client-id"]),idempotencyKey:parsed.data.idempotencyKey,operation:`discipline.${parsed.data.action}`});}catch(error){return disciplineErrorReply(reply,error);}
+  });
+  app.post<{Params:{id:string}}>("/api/agent/v1/disciplines/:id/evidence",async(request,reply)=>{
+    if(!agentCan(agentRequestScopes.get(request),"discipline:write"))return reply.code(403).send({error:"当前 Agent 授权不包含纪律来源关联",code:"agent_scope_required",requiredScope:"journal:full_access"});
+    const parsed=agentDisciplineEvidenceInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"Agent 纪律来源关联请求不完整",code:"agent_request_invalid",issues:parsed.error.issues});
+    try{return reply.code(201).send(await linkDisciplineEvidence(db,owner,request.params.id,parsed.data.evidence,{clientId:agentClientId(request.headers["x-agent-client-id"]),idempotencyKey:parsed.data.idempotencyKey,operation:"discipline.evidence.link"}));}catch(error){return disciplineErrorReply(reply,error);}
+  });
+  app.post<{Params:{id:string}}>("/api/agent/v1/disciplines/:id/assessments",async(request,reply)=>{
+    if(!agentCan(agentRequestScopes.get(request),"discipline:write"))return reply.code(403).send({error:"当前 Agent 授权不包含纪律检查写入",code:"agent_scope_required",requiredScope:"journal:full_access"});
+    const parsed=agentDisciplineAssessmentInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"Agent 纪律检查请求不完整",code:"agent_request_invalid",issues:parsed.error.issues});
+    try{return reply.code(201).send(await assessDiscipline(db,owner,request.params.id,parsed.data.assessment,{clientId:agentClientId(request.headers["x-agent-client-id"]),idempotencyKey:parsed.data.idempotencyKey,operation:"discipline.assessment.create"}));}catch(error){return disciplineErrorReply(reply,error);}
+  });
+
   app.get("/api/agent/v1/context", async (request) => {
-    const [portfolio, caseRows, decisionRows, settings,cashLedger,caseInstrumentRows,decisionLegRows,caseReviewRows] = await Promise.all([
-      currentPortfolio(db, owner),
+    const [{portfolio,quoteFreshness}, caseRows, decisionRows, settings,cashLedger,caseInstrumentRows,decisionLegRows,caseReviewRows,disciplines] = await Promise.all([
+      refreshAgentPortfolioQuotes(db,owner,marketData,agentQuoteNow,agentQuoteMaxAgeMs),
       db.select().from(schema.investmentCases).where(eq(schema.investmentCases.userId, owner)).orderBy(desc(schema.investmentCases.updatedAt)).all(),
       db.select().from(schema.decisions).where(eq(schema.decisions.userId, owner)).orderBy(desc(schema.decisions.updatedAt)).limit(100).all(),
       db.select().from(schema.notificationSettings).where(eq(schema.notificationSettings.userId, owner)).limit(1).get(),
@@ -547,14 +666,17 @@ export async function buildApp(options: BuildAppOptions = {}) {
       db.select().from(schema.caseInstruments).orderBy(schema.caseInstruments.addedAt).all(),
       db.select().from(schema.decisionLegs).orderBy(schema.decisionLegs.sequence).all(),
       db.select().from(schema.caseReviews).orderBy(desc(schema.caseReviews.reviewedAt)).all(),
+      disciplineContext(db,owner),
     ]);
     return {
       apiVersion: "v1",
       ownerMode: "local-single-user",
       portfolio,
+      quoteFreshness,
       investmentCases: caseRows.map(item => serializeInvestmentCase(item, decisionRows.find(row => row.caseId === item.id)?.id || null,caseInstrumentRows.filter(instrument=>instrument.caseId===item.id))),
       recentDecisions: decisionRows.slice(0, 20).map(row=>({...serializeDecision(row),legs:decisionLegRows.filter(leg=>leg.decisionId===row.id).map(serializeDecisionLeg)})),
       caseReviews:caseReviewRows.filter(review=>caseRows.some(item=>item.id===review.caseId)).map(serializeCaseReview),
+      disciplines,
       cashLedger:cashLedger.map(serializeCashLedgerEntry),
       notificationCapability: {
         settingsEnabled: Boolean(settings?.emailEnabled),
@@ -563,6 +685,39 @@ export async function buildApp(options: BuildAppOptions = {}) {
       },
       agent: { clientId: agentClientId(request.headers["x-agent-client-id"]) },
     };
+  });
+
+  app.get<{Querystring:{currency?:string}}>("/api/agent/v1/assets/context",async(request,reply)=>{
+    const currency=normalizeAssetCurrency(request.query.currency);
+    if(!currency)return reply.code(400).send({error:"展示币种必须是 CNY、HKD 或 USD",code:"asset_currency_invalid"});
+    const portfolio=await currentPortfolio(db,owner);
+    let fx:AssetFx|null=null;
+    try{fx=await cachedMarketFx(db,marketFxFetcher,marketFxNow()) as AssetFx;}catch{fx=null;}
+    const totalAssets=await totalAssetsOverview(db,owner,portfolio,fx,currency,marketFxNow());
+    return {apiVersion:"v1",ownerMode:"local-single-user",totalAssets,agent:{clientId:agentClientId(request.headers["x-agent-client-id"])}};
+  });
+
+  app.post<{Params:{assetId:string}}>("/api/agent/v1/manual-assets/:assetId/valuations",async(request,reply)=>{
+    if(!agentCan(agentRequestScopes.get(request),"assets:write"))return reply.code(403).send({error:"当前 Agent 授权不包含资产估值写入",code:"agent_scope_required",requiredScope:"assets:write"});
+    const body=request.body as {value?:unknown;currency?:unknown;asOf?:unknown;note?:unknown;idempotencyKey?:unknown;confirmation?:{record?:boolean}}|null;
+    if(body?.confirmation?.record!==true)return reply.code(400).send({error:"写入手工估值前必须明确确认",code:"agent_confirmation_required"});
+    const parsed=manualAssetValuationInputSchema.safeParse(body);
+    if(!parsed.success||!parsed.data.idempotencyKey)return reply.code(400).send({error:"Agent 估值请求不完整",code:"agent_request_invalid",issues:parsed.success?[]:parsed.error.issues});
+    const idempotencyKey=parsed.data.idempotencyKey;
+    const owned=await ownedManualAsset(db,owner,request.params.assetId);
+    if(!owned)return reply.code(404).send({error:"手工资产不存在",code:"manual_asset_not_found"});
+    const requestHash=await sha256(stableJson({assetId:owned.asset.id,...parsed.data}));
+    const priorRequest=await db.select().from(schema.agentApiRequests).where(and(eq(schema.agentApiRequests.userId,owner),eq(schema.agentApiRequests.idempotencyKey,idempotencyKey))).limit(1).get();
+    if(priorRequest){if(priorRequest.requestHash!==requestHash)return reply.code(409).send({error:"该幂等键已经用于另一份请求",code:"idempotency_conflict"});return {...JSON.parse(priorRequest.responseJson),replayed:true};}
+    const id=crypto.randomUUID(),auditRequestId=crypto.randomUUID(),recordedAt=marketFxNow().toISOString();
+    const response={id,manualAssetId:owned.asset.id,value:parsed.data.value,currency:parsed.data.currency,asOf:parsed.data.asOf,recordedAt,auditRequestId,replayed:false};
+    db.transaction(tx=>{
+      tx.insert(schema.manualAssetValuations).values({id,manualAssetId:owned.asset.id,value:parsed.data.value,currency:parsed.data.currency,asOf:parsed.data.asOf,recordedAt,source:"agent_api",note:parsed.data.note,idempotencyKey}).run();
+      tx.update(schema.manualAssets).set({currency:parsed.data.currency,updatedAt:recordedAt}).where(eq(schema.manualAssets.id,owned.asset.id)).run();
+      tx.insert(schema.agentApiRequests).values({id:auditRequestId,userId:owner,clientId:agentClientId(request.headers["x-agent-client-id"]),operation:"manual_asset.valuation.create",idempotencyKey,requestHash,decisionId:null,responseJson:JSON.stringify(response),createdAt:recordedAt}).run();
+    });
+    await recordCurrentTotalAssetsSnapshot(db,owner,marketFxNow,"agent_manual_valuation");
+    return reply.code(201).send(response);
   });
 
   app.post<{Params:{id:string}}>("/api/agent/v1/investment-cases/:id/reviews",async(request,reply)=>{
@@ -714,6 +869,24 @@ export async function buildApp(options: BuildAppOptions = {}) {
     }
   });
 
+  app.post<{Params:{id:string}}>("/api/agent/v1/executions/:id/corrections",async(request,reply)=>{
+    if(!agentCan(agentRequestScopes.get(request),"execution:write"))return reply.code(403).send({error:"当前 Agent 授权不包含成交更正，请重新完成网页授权",code:"agent_scope_required",requiredScope:"journal:full_access"});
+    const parsed=agentExecutionCorrectionInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"Agent 成交更正请求不完整",code:"agent_request_invalid",issues:parsed.error.issues});
+    const input=parsed.data;const requestHash=await sha256(stableJson({executionId:request.params.id,...input}));
+    const existingRequest=await db.select().from(schema.agentApiRequests).where(and(eq(schema.agentApiRequests.userId,owner),eq(schema.agentApiRequests.idempotencyKey,input.idempotencyKey))).limit(1).get();
+    if(existingRequest){if(existingRequest.requestHash!==requestHash)return reply.code(409).send({error:"该幂等键已经用于另一份请求",code:"idempotency_conflict"});return reply.send({...JSON.parse(existingRequest.responseJson),replayed:true});}
+    try{
+      const result=await correctExecution(db,owner,request.params.id,input,{clientId:agentClientId(request.headers["x-agent-client-id"]),requestHash});
+      return reply.code(201).send(result);
+    }catch(error){
+      const concurrent=await db.select().from(schema.agentApiRequests).where(and(eq(schema.agentApiRequests.userId,owner),eq(schema.agentApiRequests.idempotencyKey,input.idempotencyKey))).limit(1).get();
+      if(concurrent&&concurrent.requestHash===requestHash)return reply.send({...JSON.parse(concurrent.responseJson),replayed:true});
+      if(error instanceof ExecutionWriteError)return reply.code(error.statusCode).send({error:error.message,code:error.code});
+      throw error;
+    }
+  });
+
   app.post("/api/agent/v1/cash-ledger/deposits",async(request,reply)=>{
     if(!agentCan(agentRequestScopes.get(request),"cash:write"))return reply.code(403).send({error:"当前 Agent 授权不包含现金流水写入，请重新完成网页授权",code:"agent_scope_required",requiredScope:"journal:full_access"});
     const parsed=agentCashDepositInputSchema.safeParse(request.body);
@@ -772,6 +945,243 @@ export async function buildApp(options: BuildAppOptions = {}) {
     return reply.code(200).send(response);
   });
 
+  app.get("/api/asset-accounts",async()=>{
+    const portfolio=await currentPortfolio(db,owner);
+    const items=await assetAccountsView(db,owner,portfolio);
+    await backfillBrokerageSnapshotLinks(db,owner);
+    return {items};
+  });
+
+  app.post("/api/asset-accounts",async(request,reply)=>{
+    const parsed=assetAccountCreateSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"资产账户数据不完整",issues:parsed.error.issues});
+    const now=new Date().toISOString();
+    const accountKey=parsed.data.accountKey||`asset-${crypto.randomUUID()}`;
+    const existing=await db.select().from(schema.assetAccounts).where(and(eq(schema.assetAccounts.userId,owner),eq(schema.assetAccounts.accountKey,accountKey))).limit(1).get();
+    if(existing)return reply.code(409).send({error:"账户标识已存在",code:"asset_account_key_conflict"});
+    const row={id:crypto.randomUUID(),userId:owner,accountKey,accountType:parsed.data.accountType,institution:parsed.data.institution,name:parsed.data.name,baseCurrency:parsed.data.baseCurrency,valuationMode:parsed.data.valuationMode,includeInTotalAssets:parsed.data.includeInTotalAssets,staleAfterDays:parsed.data.staleAfterDays??null,sortOrder:parsed.data.sortOrder,createdAt:now,updatedAt:now,archivedAt:null};
+    const portfolio=await currentPortfolio(db,owner);
+    const brokerageInput=parsed.data.accountType==="brokerage"
+      ?portfolioInputSchema.parse({
+        currency:portfolio?.currency||parsed.data.baseCurrency,
+        source:"manual",
+        accounts:[
+          ...(portfolio?.accounts||[]).map(account=>({
+            accountKey:account.account_key,
+            name:account.name,
+            cashValue:account.cash_value,
+            cashCurrency:account.cash_currency,
+            positions:account.positions.map(position=>({
+              symbol:position.symbol,
+              name:position.name,
+              quantity:position.quantity,
+              costPrice:position.cost_price,
+              price:position.price,
+              instrumentType:position.instrument_type,
+              contractMultiplier:position.contract_multiplier,
+              currency:position.currency,
+              sector:position.sector||"",
+            })),
+          })),
+          {accountKey,name:parsed.data.name,cashValue:0,cashCurrency:parsed.data.baseCurrency,positions:[]},
+        ],
+      })
+      :null;
+    const snapshotId=brokerageInput?crypto.randomUUID():null;
+    db.transaction(tx=>{
+      tx.insert(schema.assetAccounts).values(row).run();
+      if(brokerageInput&&snapshotId){
+        upsertCurrentPortfolio(tx,brokerageInput,owner,now,portfolio&&"quotes_updated_at" in portfolio?String(portfolio.quotes_updated_at||"")||null:null,snapshotId,"manual");
+        insertPortfolioSnapshot(tx,brokerageInput,owner,"manual",now,snapshotId);
+      }
+    });
+    if(snapshotId){
+      await backfillBrokerageSnapshotLinks(db,owner,snapshotId);
+      await recordCurrentTotalAssetsSnapshot(db,owner,marketFxNow,"brokerage_account_create");
+    }
+    return reply.code(201).send(row);
+  });
+
+  app.patch<{Params:{accountId:string}}>("/api/asset-accounts/:accountId",async(request,reply)=>{
+    const parsed=assetAccountUpdateSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"账户修改内容不完整",issues:parsed.error.issues});
+    const account=await ownedAssetAccount(db,owner,request.params.accountId);
+    if(!account)return reply.code(404).send({error:"资产账户不存在"});
+    const updatedAt=new Date().toISOString();
+    let renamedSnapshotId:string|null=null;
+    if(account.accountType==="brokerage"&&parsed.data.name&&parsed.data.name!==account.name){
+      const currentRow=await db.select().from(schema.currentPortfolioStates).where(eq(schema.currentPortfolioStates.userId,owner)).limit(1).get();
+      const stored=currentRow?parseCurrentPortfolioJson(currentRow.portfolioJson):null;
+      if(!stored)return reply.code(409).send({error:"当前投资组合状态无法读取",code:"portfolio_state_missing"});
+      const input=portfolioInputSchema.parse({...stored.input,accounts:stored.input.accounts.map(item=>item.accountKey===account.accountKey?{...item,name:parsed.data.name!}:item)});
+      renamedSnapshotId=crypto.randomUUID();
+      db.transaction(tx=>{
+        tx.update(schema.assetAccounts).set({...parsed.data,updatedAt}).where(eq(schema.assetAccounts.id,account.id)).run();
+        upsertCurrentPortfolio(tx,input,owner,updatedAt,currentRow?.quotesUpdatedAt||null,renamedSnapshotId!,"manual");
+        insertPortfolioSnapshot(tx,input,owner,"manual",updatedAt,renamedSnapshotId!);
+      });
+      await backfillBrokerageSnapshotLinks(db,owner,renamedSnapshotId);
+    }else db.update(schema.assetAccounts).set({...parsed.data,updatedAt}).where(eq(schema.assetAccounts.id,account.id)).run();
+    await recordCurrentTotalAssetsSnapshot(db,owner,marketFxNow,"asset_account_settings");
+    return reply.send({...account,...parsed.data,updatedAt});
+  });
+
+  app.post<{Params:{accountId:string}}>("/api/asset-accounts/:accountId/archive",async(request,reply)=>{
+    const account=await ownedAssetAccount(db,owner,request.params.accountId);
+    if(!account)return reply.code(404).send({error:"资产账户不存在"});
+    if(account.accountType==="brokerage"){
+      const portfolio=await currentPortfolio(db,owner);
+      const linked=portfolio?.accounts.find(item=>item.account_key===account.accountKey);
+      if(linked)return reply.code(409).send({error:"券商账户仍属于当前投资组合，请保留账户或先迁移其持仓与现金",code:"brokerage_account_still_linked"});
+    }
+    const archivedAt=new Date().toISOString();
+    db.update(schema.assetAccounts).set({archivedAt,updatedAt:archivedAt}).where(eq(schema.assetAccounts.id,account.id)).run();
+    await recordCurrentTotalAssetsSnapshot(db,owner,marketFxNow,"asset_account_archive");
+    return {id:account.id,archivedAt};
+  });
+
+  app.post<{Params:{accountId:string}}>("/api/asset-accounts/:accountId/manual-assets",async(request,reply)=>{
+    const parsed=manualAssetCreateSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"手工资产数据不完整",issues:parsed.error.issues});
+    const account=await ownedAssetAccount(db,owner,request.params.accountId);
+    if(!account)return reply.code(404).send({error:"资产账户不存在"});
+    if(account.valuationMode!=="manual")return reply.code(409).send({error:"券商账户不能添加手工资产",code:"manual_asset_not_allowed"});
+    const now=new Date().toISOString(),assetId=crypto.randomUUID();
+    db.transaction(tx=>{
+      tx.insert(schema.manualAssets).values({id:assetId,accountId:account.id,name:parsed.data.name,assetType:parsed.data.assetType,currency:parsed.data.currency,note:parsed.data.note,createdAt:now,updatedAt:now,archivedAt:null}).run();
+      if(parsed.data.initialValue!=null)tx.insert(schema.manualAssetValuations).values({id:crypto.randomUUID(),manualAssetId:assetId,value:parsed.data.initialValue,currency:parsed.data.currency,asOf:parsed.data.asOf||now,recordedAt:now,source:"manual",note:"",idempotencyKey:null}).run();
+    });
+    if(parsed.data.initialValue!=null)await recordCurrentTotalAssetsSnapshot(db,owner,marketFxNow,"manual_asset_create");
+    return reply.code(201).send({id:assetId,accountId:account.id,...parsed.data,createdAt:now,updatedAt:now});
+  });
+
+  app.patch<{Params:{assetId:string}}>("/api/manual-assets/:assetId",async(request,reply)=>{
+    const parsed=manualAssetUpdateSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"手工资产修改内容不完整",issues:parsed.error.issues});
+    const owned=await ownedManualAsset(db,owner,request.params.assetId);
+    if(!owned)return reply.code(404).send({error:"手工资产不存在"});
+    const updatedAt=new Date().toISOString();
+    db.update(schema.manualAssets).set({...parsed.data,updatedAt}).where(eq(schema.manualAssets.id,owned.asset.id)).run();
+    return {...owned.asset,...parsed.data,updatedAt};
+  });
+
+  app.post<{Params:{assetId:string}}>("/api/manual-assets/:assetId/archive",async(request,reply)=>{
+    const owned=await ownedManualAsset(db,owner,request.params.assetId);
+    if(!owned)return reply.code(404).send({error:"手工资产不存在"});
+    const archivedAt=new Date().toISOString();
+    db.update(schema.manualAssets).set({archivedAt,updatedAt:archivedAt}).where(eq(schema.manualAssets.id,owned.asset.id)).run();
+    await recordCurrentTotalAssetsSnapshot(db,owner,marketFxNow,"manual_asset_archive");
+    return {id:owned.asset.id,archivedAt};
+  });
+
+  app.post<{Params:{assetId:string}}>("/api/manual-assets/:assetId/valuations",async(request,reply)=>{
+    const parsed=manualAssetValuationInputSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"估值数据不完整",issues:parsed.error.issues});
+    const owned=await ownedManualAsset(db,owner,request.params.assetId);
+    if(!owned)return reply.code(404).send({error:"手工资产不存在"});
+    if(parsed.data.idempotencyKey){
+      const prior=await db.select().from(schema.manualAssetValuations).where(and(eq(schema.manualAssetValuations.manualAssetId,owned.asset.id),eq(schema.manualAssetValuations.idempotencyKey,parsed.data.idempotencyKey))).limit(1).get();
+      if(prior){
+        const identical=prior.value===parsed.data.value&&prior.currency===parsed.data.currency&&prior.asOf===parsed.data.asOf&&prior.note===parsed.data.note;
+        if(!identical)return reply.code(409).send({error:"该幂等键已经用于另一份估值",code:"idempotency_conflict"});
+        return reply.send({...prior,replayed:true});
+      }
+    }
+    const recordedAt=new Date().toISOString();
+    const row={id:crypto.randomUUID(),manualAssetId:owned.asset.id,value:parsed.data.value,currency:parsed.data.currency,asOf:parsed.data.asOf,recordedAt,source:"manual",note:parsed.data.note,idempotencyKey:parsed.data.idempotencyKey||null};
+    db.insert(schema.manualAssetValuations).values(row).run();
+    db.update(schema.manualAssets).set({currency:parsed.data.currency,updatedAt:recordedAt}).where(eq(schema.manualAssets.id,owned.asset.id)).run();
+    await recordCurrentTotalAssetsSnapshot(db,owner,marketFxNow,"manual_valuation");
+    return reply.code(201).send({...row,replayed:false});
+  });
+
+  app.post("/api/assets/import/preview",async(request,reply)=>{
+    const parsed=manualAssetImportPreviewSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"导入草稿内容不完整",issues:parsed.error.issues});
+    const account=await ownedAssetAccount(db,owner,parsed.data.accountId);
+    if(!account)return reply.code(404).send({error:"资产账户不存在"});
+    if(account.valuationMode!=="manual")return reply.code(409).send({error:"券商账户不能导入手工余额",code:"manual_asset_not_allowed"});
+    const draft=parseManualAssetImportText(parsed.data.text);
+    return {accountId:account.id,localOnly:true,items:draft.items,warnings:draft.warnings};
+  });
+
+  app.post("/api/assets/import/commit",async(request,reply)=>{
+    const parsed=manualAssetImportCommitSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"导入请求不完整或尚未确认",issues:parsed.error.issues});
+    const account=await ownedAssetAccount(db,owner,parsed.data.accountId);
+    if(!account)return reply.code(404).send({error:"资产账户不存在"});
+    if(account.valuationMode!=="manual")return reply.code(409).send({error:"券商账户不能导入手工余额",code:"manual_asset_not_allowed"});
+    const requestHash=createHash("sha256").update(stableJson({owner,accountId:account.id,items:parsed.data.items})).digest("hex");
+    const priorRequest=await db.select().from(schema.agentApiRequests).where(and(eq(schema.agentApiRequests.userId,owner),eq(schema.agentApiRequests.idempotencyKey,parsed.data.idempotencyKey))).limit(1).get();
+    if(priorRequest){
+      if(priorRequest.requestHash!==requestHash)return reply.code(409).send({error:"该幂等键已经用于另一份导入草稿",code:"idempotency_conflict"});
+      return reply.send({...JSON.parse(priorRequest.responseJson),replayed:true,createdCount:0});
+    }
+    const batchHash=requestHash;
+    const now=new Date().toISOString();
+    const rows=parsed.data.items.map((item,index)=>({
+      assetId:`asset-import-${batchHash.slice(0,20)}-${index}`,
+      valuationId:`valuation-import-${batchHash.slice(0,20)}-${index}`,
+      item,
+      idempotencyKey:`${parsed.data.idempotencyKey}:${index}`,
+    }));
+    const response={accountId:account.id,batchHash,createdCount:rows.length,itemIds:rows.map(row=>row.assetId),replayed:false};
+    db.transaction(tx=>{
+      for(const row of rows){
+        tx.insert(schema.manualAssets).values({id:row.assetId,accountId:account.id,name:row.item.name,assetType:row.item.assetType,currency:row.item.currency,note:row.item.note,createdAt:now,updatedAt:now,archivedAt:null}).onConflictDoNothing().run();
+        tx.insert(schema.manualAssetValuations).values({id:row.valuationId,manualAssetId:row.assetId,value:row.item.value,currency:row.item.currency,asOf:row.item.asOf,recordedAt:now,source:"local_import",note:row.item.note,idempotencyKey:row.idempotencyKey}).onConflictDoNothing().run();
+      }
+      tx.insert(schema.agentApiRequests).values({id:crypto.randomUUID(),userId:owner,clientId:"local-web",operation:"manual_asset.import",idempotencyKey:parsed.data.idempotencyKey,requestHash,decisionId:null,responseJson:JSON.stringify(response),createdAt:now}).run();
+    });
+    await recordCurrentTotalAssetsSnapshot(db,owner,marketFxNow,"local_asset_import");
+    return reply.code(201).send(response);
+  });
+
+  app.get<{Querystring:{currency?:string}}>("/api/assets/overview",async(request,reply)=>{
+    const currency=normalizeAssetCurrency(request.query.currency);
+    if(!currency)return reply.code(400).send({error:"展示币种必须是 CNY、HKD 或 USD"});
+    const portfolio=await currentPortfolio(db,owner);
+    let fx:AssetFx|null=null;
+    try{fx=await cachedMarketFx(db,marketFxFetcher,marketFxNow()) as AssetFx;}catch{fx=null;}
+    return totalAssetsOverview(db,owner,portfolio,fx,currency,marketFxNow());
+  });
+
+  app.get("/api/assets/history",async()=>({items:await totalAssetHistory(db,owner)}));
+
+  app.post<{Body:{currency?:string}}>("/api/assets/snapshots",async(request,reply)=>{
+    const currency=normalizeAssetCurrency(request.body?.currency);
+    if(!currency)return reply.code(400).send({error:"展示币种必须是 CNY、HKD 或 USD"});
+    const portfolio=await currentPortfolio(db,owner);
+    let fx:AssetFx|null=null;
+    try{fx=await cachedMarketFx(db,marketFxFetcher,marketFxNow()) as AssetFx;}catch{fx=null;}
+    const overview=await totalAssetsOverview(db,owner,portfolio,fx,currency,marketFxNow());
+    const snapshotId=db.transaction(tx=>insertTotalAssetSnapshot(tx,owner,overview,"manual_snapshot",marketFxNow().toISOString()));
+    return reply.code(201).send({snapshotId,overview});
+  });
+
+  app.put<{Params:{accountId:string}}>("/api/portfolio/accounts/:accountId",async(request,reply)=>{
+    const parsed=brokerageAccountUpdateSchema.safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:"券商账户数据不完整",issues:parsed.error.issues});
+    const target=await ownedAssetAccount(db,owner,request.params.accountId);
+    if(!target)return reply.code(404).send({error:"资产账户不存在"});
+    if(target.accountType!=="brokerage")return reply.code(409).send({error:"只有券商账户可以维护证券持仓",code:"brokerage_account_required"});
+    const row=await db.select().from(schema.currentPortfolioStates).where(eq(schema.currentPortfolioStates.userId,owner)).limit(1).get();
+    if(!row)return reply.code(409).send({error:"请先建立投资组合"});
+    const stored=parseCurrentPortfolioJson(row.portfolioJson);
+    if(!stored)return reply.code(409).send({error:"当前投资组合状态无法读取"});
+    if(stored.snapshotId!==parsed.data.expectedPortfolioVersion)return reply.code(409).send({error:"投资组合已发生变化，请刷新后重试",code:"portfolio_version_conflict",latestPortfolioVersion:stored.snapshotId});
+    const accountIndex=stored.input.accounts.findIndex(account=>account.accountKey===target.accountKey);
+    if(accountIndex<0)return reply.code(409).send({error:"当前投资组合中找不到该券商账户"});
+    const accounts=stored.input.accounts.map((account,index)=>index===accountIndex?{accountKey:target.accountKey,name:parsed.data.name,cashValue:parsed.data.cashValue,cashCurrency:parsed.data.cashCurrency,positions:parsed.data.positions}:account);
+    const input=portfolioInputSchema.parse({...stored.input,source:"manual",accounts});
+    const now=new Date().toISOString(),snapshotId=crypto.randomUUID();
+    db.transaction(tx=>{upsertCurrentPortfolio(tx,input,owner,now,now,snapshotId,"manual");insertPortfolioSnapshot(tx,input,owner,"manual",now,snapshotId);});
+    await ensureBrokerageAssetAccounts(db,owner,await currentPortfolio(db,owner));
+    await backfillBrokerageSnapshotLinks(db,owner,snapshotId);
+    await recordCurrentTotalAssetsSnapshot(db,owner,marketFxNow,"brokerage_account_update");
+    return reply.send(await currentPortfolio(db,owner));
+  });
+
   app.get("/api/portfolio/history",async()=>({items:await snapshotHistory(db,owner)}));
 
   app.post("/api/portfolio/history/overwrite",async(request,reply)=>{
@@ -797,7 +1207,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
         const id=crypto.randomUUID();accountIds.set(account.id,id);
         tx.insert(schema.snapshotAccounts).values({id,snapshotId,accountKey:account.account_key,name:account.name,cashValue:account.cash_value,cashCurrency:account.cash_currency}).run();
       }
-      for(const position of source.positions)tx.insert(schema.snapshotPositions).values({id:crypto.randomUUID(),snapshotId,accountId:position.account_id?accountIds.get(position.account_id)||null:null,symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,marketValue:position.market_value,weight:position.weight,currency:position.currency,sector:position.sector||null}).run();
+      for(const position of source.positions)tx.insert(schema.snapshotPositions).values({id:crypto.randomUUID(),snapshotId,accountId:position.account_id?accountIds.get(position.account_id)||null:null,symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,instrumentType:position.instrument_type,contractMultiplier:position.contract_multiplier,marketValue:position.market_value,weight:position.weight,currency:position.currency,sector:position.sector||null}).run();
     };
     db.transaction(tx=>{
       for(const target of existing.filter(item=>targetIds.includes(item.id)))cloneInto(tx,target.id,target.createdAt,"historical_correction");
@@ -843,6 +1253,8 @@ export async function buildApp(options: BuildAppOptions = {}) {
           quantity: item.quantity,
           costPrice: item.costPrice ?? null,
           price: item.price,
+          instrumentType:item.instrumentType,
+          contractMultiplier:item.contractMultiplier,
           marketValue: item.marketValue,
           weight: item.weight,
           currency: item.currency,
@@ -850,7 +1262,11 @@ export async function buildApp(options: BuildAppOptions = {}) {
       })));
       if (positionRows.length) tx.insert(schema.snapshotPositions).values(positionRows).run();
     });
-    return reply.code(201).send(await latestSnapshot(db, owner));
+    const portfolio=await currentPortfolio(db,owner);
+    await ensureBrokerageAssetAccounts(db,owner,portfolio);
+    await backfillBrokerageSnapshotLinks(db,owner,id);
+    await recordCurrentTotalAssetsSnapshot(db,owner,marketFxNow,"portfolio_snapshot");
+    return reply.code(201).send(portfolio);
   });
 
   app.post("/api/decisions", async (request, reply) => {
@@ -1100,7 +1516,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
         if (current?.id !== execution.portfolioSnapshotId) return reply.code(409).send({ error: "这笔成交之后组合已经发生变化。为避免错误重算，请先更正最新成交，或在组合页手工建立校正快照。" });
         const before = await snapshotById(db, execution.portfolioBeforeSnapshotId, owner);
         if (!before) return reply.code(409).send({ error: "找不到成交前的组合快照，无法安全重算" });
-        const corrected = executionInputSchema.safeParse({ accountKey: execution.accountKey, side: correctedData.side ?? execution.side, executedAt: correctedData.executedAt ?? correctedData.correctedAt ?? execution.executedAt, price: correctedData.price ?? execution.price, quantity: correctedData.quantity ?? execution.quantity, fees: correctedData.fees ?? execution.fees, quoteCurrency:correctedData.quoteCurrency??execution.quoteCurrency??undefined,settlementCurrency:correctedData.settlementCurrency??execution.settlementCurrency??undefined,settlementAmount:correctedData.settlementAmount??execution.settlementAmount??undefined,settlementFxRate:correctedData.settlementFxRate??execution.settlementFxRate??undefined,feesCurrency:correctedData.feesCurrency??execution.feesCurrency??undefined,note: correctedData.note ?? correctedData.summary ?? execution.note });
+        const corrected = executionInputSchema.safeParse({ decisionLegId:execution.decisionLegId||undefined,accountKey: execution.accountKey, side: correctedData.side ?? execution.side, executedAt: correctedData.executedAt ?? correctedData.executed_at ?? correctedData.correctedAt ?? execution.executedAt, price: correctedData.price ?? execution.price, quantity: correctedData.quantity ?? execution.quantity, instrumentType:correctedData.instrumentType??correctedData.instrument_type??execution.instrumentType,contractMultiplier:correctedData.contractMultiplier??correctedData.contract_multiplier??execution.contractMultiplier,fees: correctedData.fees ?? execution.fees, quoteCurrency:correctedData.quoteCurrency??correctedData.quote_currency??execution.quoteCurrency??undefined,settlementCurrency:correctedData.settlementCurrency??correctedData.settlement_currency??execution.settlementCurrency??undefined,settlementAmount:correctedData.settlementAmount??correctedData.settlement_amount??execution.settlementAmount??undefined,settlementFxRate:correctedData.settlementFxRate??correctedData.settlement_fx_rate??execution.settlementFxRate??undefined,feesCurrency:correctedData.feesCurrency??correctedData.fees_currency??execution.feesCurrency??undefined,note: correctedData.note ?? correctedData.summary ?? execution.note });
         if (!corrected.success) return reply.code(400).send({ error: "更正后的成交数据不完整", issues: corrected.error.issues });
         let portfolio: PortfolioInput;
         try { portfolio = portfolioAfterExecution(before, decision, corrected.data).portfolio; }
@@ -1124,7 +1540,10 @@ export async function buildApp(options: BuildAppOptions = {}) {
   app.get("/api/export", async (_request, reply) => {
     const decisionRows = await db.select().from(schema.decisions).where(eq(schema.decisions.userId, owner)).all();
     const ids = new Set(decisionRows.map((item) => item.id));
-    const [snapshots, accounts, positions, executions, reviews, corrections, agentRequests,investmentCases,caseInstruments,caseReviews,decisionLegs,cashLedgerEntries,dividendRecords,dividendForecastInputs,exposureProfiles,dividendMarketSnapshots] = await Promise.all([
+    const assetAccounts=await db.select().from(schema.assetAccounts).where(eq(schema.assetAccounts.userId,owner)).all();
+    const manualAssets=assetAccounts.length?await db.select().from(schema.manualAssets).where(inArray(schema.manualAssets.accountId,assetAccounts.map(item=>item.id))).all():[];
+    const totalAssetSnapshots=await db.select().from(schema.totalAssetSnapshots).where(eq(schema.totalAssetSnapshots.userId,owner)).all();
+    const [snapshots, accounts, positions, executions, reviews, corrections, agentRequests,investmentCases,caseInstruments,caseReviews,decisionLegs,cashLedgerEntries,dividendRecords,dividendForecastInputs,exposureProfiles,dividendMarketSnapshots,manualAssetValuations,totalAssetSnapshotItems,investmentDisciplines] = await Promise.all([
       db.select().from(schema.portfolioSnapshots).where(eq(schema.portfolioSnapshots.userId, owner)).all(),
       db.select().from(schema.snapshotAccounts).all(),
       db.select().from(schema.snapshotPositions).all(), db.select().from(schema.executions).all(),
@@ -1138,9 +1557,17 @@ export async function buildApp(options: BuildAppOptions = {}) {
       db.select().from(schema.dividendForecastInputs).where(eq(schema.dividendForecastInputs.userId,owner)).all(),
       db.select().from(schema.exposureProfiles).where(eq(schema.exposureProfiles.userId,owner)).all(),
       db.select().from(schema.dividendMarketSnapshots).where(eq(schema.dividendMarketSnapshots.userId,owner)).all(),
+      manualAssets.length?db.select().from(schema.manualAssetValuations).where(inArray(schema.manualAssetValuations.manualAssetId,manualAssets.map(item=>item.id))).all():Promise.resolve([]),
+      totalAssetSnapshots.length?db.select().from(schema.totalAssetSnapshotItems).where(inArray(schema.totalAssetSnapshotItems.snapshotId,totalAssetSnapshots.map(item=>item.id))).all():Promise.resolve([]),
+      db.select().from(schema.investmentDisciplines).where(eq(schema.investmentDisciplines.userId,owner)).all(),
     ]);
+    const disciplineIds=investmentDisciplines.map(item=>item.id);
+    const [disciplineEvidence,disciplineAssessments]=disciplineIds.length?await Promise.all([
+      db.select().from(schema.disciplineEvidence).where(inArray(schema.disciplineEvidence.disciplineId,disciplineIds)).all(),
+      db.select().from(schema.disciplineAssessments).where(inArray(schema.disciplineAssessments.disciplineId,disciplineIds)).all(),
+    ]):[[],[]];
     return reply.header("Content-Disposition", `attachment; filename="investrace-${new Date().toISOString().slice(0, 10)}.json"`)
-      .send({ exportedAt: new Date().toISOString(), version: 7, portfolioSnapshots: snapshots, snapshotAccounts: accounts, snapshotPositions: positions, investmentCases,caseInstruments:caseInstruments.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),caseReviews:caseReviews.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),decisions: decisionRows,decisionLegs:decisionLegs.filter(item=>ids.has(item.decisionId)), executions: executions.filter(item => ids.has(item.decisionId)), reviews: reviews.filter(item => ids.has(item.decisionId)), corrections: corrections.filter(item => ids.has(item.decisionId)),cashLedgerEntries,dividendRecords,dividendForecastInputs,dividendMarketSnapshots,exposureProfiles, agentApiRequests: agentRequests });
+      .send({ exportedAt: new Date().toISOString(), version: 9, portfolioSnapshots: snapshots, snapshotAccounts: accounts, snapshotPositions: positions,assetAccounts,manualAssets,manualAssetValuations,totalAssetSnapshots,totalAssetSnapshotItems, investmentCases,caseInstruments:caseInstruments.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),caseReviews:caseReviews.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),investmentDisciplines,disciplineEvidence,disciplineAssessments,decisions: decisionRows,decisionLegs:decisionLegs.filter(item=>ids.has(item.decisionId)), executions: executions.filter(item => ids.has(item.decisionId)), reviews: reviews.filter(item => ids.has(item.decisionId)), corrections: corrections.filter(item => ids.has(item.decisionId)),cashLedgerEntries,dividendRecords,dividendForecastInputs,dividendMarketSnapshots,exposureProfiles, agentApiRequests: agentRequests });
   });
 
   app.get<{ Params: { id: string } }>("/api/decisions/:id/export", async (request, reply) => {
@@ -1410,6 +1837,8 @@ function serializeExecution(row: typeof schema.executions.$inferSelect) {
     executed_at: row.executedAt,
     price: row.price,
     quantity: row.quantity,
+    instrument_type:row.instrumentType,
+    contract_multiplier:row.contractMultiplier,
     fees: row.fees,
     quote_currency: row.quoteCurrency,
     settlement_currency: row.settlementCurrency,
@@ -1629,7 +2058,7 @@ async function recordCashDeposit(db:AppDatabase,owner:string,input:CashDepositIn
   const selected=before.accounts.find(account=>account.account_key===input.accountKey);if(!selected)throw new ExecutionWriteError("所选券商账户不存在，请使用 context 返回的准确 accountKey",404,"account_not_found");
   const currency=input.currency.toUpperCase();if(currency!==selected.cash_currency.toUpperCase())throw new ExecutionWriteError(`入金币种 ${currency} 与账户现金币种 ${selected.cash_currency} 不一致；系统不会自动换汇`,409,"cash_currency_mismatch");
   const occurredAt=new Date(input.occurredAt).toISOString();const now=new Date().toISOString();const ledgerId=crypto.randomUUID();const portfolioSnapshotId=crypto.randomUUID();const auditRequestId=crypto.randomUUID();
-  const accounts=before.accounts.map(account=>({accountKey:account.account_key,name:account.name,cashValue:account.cash_value+(account.account_key===input.accountKey?input.amount:0),cashCurrency:account.cash_currency,positions:account.positions.map(position=>({symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,currency:position.currency,sector:position.sector||""}))}));
+  const accounts=before.accounts.map(account=>({accountKey:account.account_key,name:account.name,cashValue:account.cash_value+(account.account_key===input.accountKey?input.amount:0),cashCurrency:account.cash_currency,positions:account.positions.map(position=>({symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,instrumentType:position.instrument_type,contractMultiplier:position.contract_multiplier,currency:position.currency,sector:position.sector||""}))}));
   const portfolio=portfolioInputSchema.parse({currency:before.currency,source:"manual",accounts});const afterCash=selected.cash_value+input.amount;
   const priorQuotesUpdatedAt=(before as {quotes_updated_at?:unknown}).quotes_updated_at;const quotesUpdatedAt=typeof priorQuotesUpdatedAt==="string"?priorQuotesUpdatedAt:now;
   const response={id:ledgerId,cashLedgerId:ledgerId,type:"deposit",accountKey:input.accountKey,currency,amount:input.amount,occurredAt,note:input.note,reference:input.reference??null,source:audit.source,portfolioBeforeSnapshotId:beforeSnapshot.id,portfolioSnapshotId,beforeAccountCash:selected.cash_value,afterAccountCash:afterCash,auditRequestId,replayed:false};
@@ -1666,7 +2095,7 @@ async function recordExecution(
   try{resolvedInput=await resolveStockConnectExecution(before,executionDecision,{...input,accountKey},fxResolver);({portfolio,settlement}=portfolioAfterExecution(before,executionDecision,resolvedInput));}
   catch(error){if(error instanceof PortfolioExecutionError)throw new ExecutionWriteError(error.message,409,"portfolio_execution_conflict");throw error;}
   const id=crypto.randomUUID();const portfolioSnapshotId=crypto.randomUUID();const auditRequestId=audit?crypto.randomUUID():null;const now=new Date().toISOString();
-  const execution={id,decisionId,decisionLegId:selectedLeg?.id||null,accountKey:accountKey!,portfolioBeforeSnapshotId:beforeSnapshot.id,portfolioSnapshotId,side:input.side,executedAt:input.executedAt,price:input.price,quantity:input.quantity,fees:input.fees,quoteCurrency:settlement.quoteCurrency,settlementCurrency:settlement.settlementCurrency,settlementAmount:settlement.cashPrincipal,settlementFxRate:settlement.settlementFxRate,feesCurrency:settlement.feesCurrency,settlementSource:settlement.source,settlementAsOf:settlement.asOf,settlementRateType:settlement.rateType,settlementStatus:settlement.status,settlementAuditJson:settlement.audit?JSON.stringify(settlement.audit):null,note:input.note,createdAt:now};
+  const execution={id,decisionId,decisionLegId:selectedLeg?.id||null,accountKey:accountKey!,portfolioBeforeSnapshotId:beforeSnapshot.id,portfolioSnapshotId,side:input.side,executedAt:input.executedAt,price:input.price,quantity:input.quantity,instrumentType:input.instrumentType,contractMultiplier:input.contractMultiplier,fees:input.fees,quoteCurrency:settlement.quoteCurrency,settlementCurrency:settlement.settlementCurrency,settlementAmount:settlement.cashPrincipal,settlementFxRate:settlement.settlementFxRate,feesCurrency:settlement.feesCurrency,settlementSource:settlement.source,settlementAsOf:settlement.asOf,settlementRateType:settlement.rateType,settlementStatus:settlement.status,settlementAuditJson:settlement.audit?JSON.stringify(settlement.audit):null,note:input.note,createdAt:now};
   const existingExecutions=await db.select().from(schema.executions).where(eq(schema.executions.decisionId,decisionId)).orderBy(schema.executions.executedAt).all();
   const response={id,decisionId,decisionLegId:selectedLeg?.id||null,execution,portfolioBeforeSnapshotId:beforeSnapshot.id,portfolioSnapshotId,portfolio:{currency:portfolio.currency,cashValue:portfolio.cashValue,accounts:portfolio.accounts},executionProgress:executionProgress(executionDecision,[...existingExecutions.filter(item=>!selectedLeg||item.decisionLegId===selectedLeg.id).map(serializeExecution),execution]),auditRequestId,replayed:false,...(audit?.postTrade?{postTrade:true,decisionStatus:"draft",decisionUrl:`/decisions/${decisionId}/edit`,recordedAt:now}:{})};
   db.transaction(tx=>{
@@ -1674,6 +2103,46 @@ async function recordExecution(
     insertPortfolioSnapshot(tx,portfolio,owner,"execution",now,portfolioSnapshotId);
     tx.insert(schema.executions).values(execution).run();
     if(audit&&auditRequestId)tx.insert(schema.agentApiRequests).values({id:auditRequestId,userId:owner,clientId:audit.clientId,operation:audit.postTrade?"execution.create.post_trade":"execution.create",idempotencyKey:audit.idempotencyKey,requestHash:audit.requestHash,decisionId,responseJson:JSON.stringify(response),createdAt:now}).run();
+  });
+  return response;
+}
+
+async function correctExecution(
+  db:AppDatabase,
+  owner:string,
+  executionId:string,
+  input:import("../packages/contracts/src").AgentExecutionCorrectionInput,
+  audit:{clientId:string;requestHash:string},
+){
+  const execution=await db.select().from(schema.executions).where(eq(schema.executions.id,executionId)).limit(1).get();
+  if(!execution)throw new ExecutionWriteError("待更正成交不存在",404,"execution_not_found");
+  const decision=await findDecision(db,execution.decisionId,owner);
+  if(!decision)throw new ExecutionWriteError("待更正成交不属于当前用户",404,"execution_not_found");
+  const current=await latestSnapshot(db,owner);
+  if(!execution.portfolioSnapshotId||!execution.portfolioBeforeSnapshotId||current?.id!==execution.portfolioSnapshotId)throw new ExecutionWriteError("只能安全重算最新一笔成交；请按时间倒序更正，或另建人工校正快照",409,"execution_correction_not_latest");
+  const before=await snapshotById(db,execution.portfolioBeforeSnapshotId,owner);
+  if(!before)throw new ExecutionWriteError("找不到成交前的组合快照，无法安全重算",409,"execution_before_snapshot_missing");
+  if(input.correctedExecution.accountKey!==execution.accountKey)throw new ExecutionWriteError("成交更正不得切换券商账户",409,"execution_account_mismatch");
+  if((execution.decisionLegId||null)!==(input.correctedExecution.decisionLegId||null))throw new ExecutionWriteError("成交更正必须保留原 decisionLegId",409,"execution_leg_mismatch");
+  let executionDecision=decision;
+  if(execution.decisionLegId){
+    const leg=await db.select().from(schema.decisionLegs).where(and(eq(schema.decisionLegs.id,execution.decisionLegId),eq(schema.decisionLegs.decisionId,decision.id))).limit(1).get();
+    if(!leg)throw new ExecutionWriteError("原成交关联动作不存在",409,"decision_leg_not_found");
+    const expectedSides=leg.action==="buy"||leg.action==="add"?["buy"]:["sell"];
+    if(!expectedSides.includes(input.correctedExecution.side))throw new ExecutionWriteError("更正后的成交方向与原决策动作不一致",409,"decision_leg_side_mismatch");
+    executionDecision={...decision,symbol:leg.symbol,company:leg.company,action:leg.action,planQuantity:leg.planQuantity,planPriceMin:leg.planPriceMin,planPriceMax:leg.planPriceMax};
+  }
+  let portfolio:PortfolioInput;let settlement:ExecutionSettlement;
+  try{({portfolio,settlement}=portfolioAfterExecution(before,executionDecision,input.correctedExecution));}
+  catch(error){if(error instanceof PortfolioExecutionError)throw new ExecutionWriteError(error.message,409,"portfolio_execution_conflict");throw error;}
+  const now=new Date().toISOString();const correctionId=crypto.randomUUID();const portfolioSnapshotId=crypto.randomUUID();const auditRequestId=crypto.randomUUID();
+  const correctedData={decision_leg_id:input.correctedExecution.decisionLegId||null,account_key:input.correctedExecution.accountKey,side:input.correctedExecution.side,executed_at:input.correctedExecution.executedAt,price:input.correctedExecution.price,quantity:input.correctedExecution.quantity,instrument_type:input.correctedExecution.instrumentType,contract_multiplier:input.correctedExecution.contractMultiplier,fees:input.correctedExecution.fees,quote_currency:settlement.quoteCurrency,settlement_currency:settlement.settlementCurrency,settlement_amount:settlement.cashPrincipal,settlement_fx_rate:settlement.settlementFxRate,fees_currency:settlement.feesCurrency,note:input.correctedExecution.note};
+  const response={id:correctionId,executionId,decisionId:decision.id,portfolioBeforeSnapshotId:before.id,portfolioSnapshotId,correctedExecution:correctedData,portfolio:{currency:portfolio.currency,cashValue:portfolio.cashValue,accounts:portfolio.accounts},auditRequestId,replayed:false};
+  db.transaction(tx=>{
+    upsertCurrentPortfolio(tx,portfolio,owner,now,now,portfolioSnapshotId,"execution_correction");
+    insertPortfolioSnapshot(tx,portfolio,owner,"execution_correction",now,portfolioSnapshotId);
+    tx.insert(schema.corrections).values({id:correctionId,decisionId:decision.id,recordType:"execution",recordId:executionId,reason:input.reason,correctedDataJson:JSON.stringify(correctedData),createdAt:now}).run();
+    tx.insert(schema.agentApiRequests).values({id:auditRequestId,userId:owner,clientId:audit.clientId,operation:"execution.correction.create",idempotencyKey:input.idempotencyKey,requestHash:audit.requestHash,decisionId:decision.id,responseJson:JSON.stringify(response),createdAt:now}).run();
   });
   return response;
 }
@@ -1723,6 +2192,8 @@ function portfolioAfterExecution(snapshot: PortfolioSnapshot, decision: Decision
       quantity: position.quantity,
       costPrice: position.cost_price,
       price: position.price,
+      instrumentType:position.instrument_type,
+      contractMultiplier:position.contract_multiplier,
       marketValue: position.market_value,
       currency: position.currency,
       sector: position.sector || "",
@@ -1732,7 +2203,8 @@ function portfolioAfterExecution(snapshot: PortfolioSnapshot, decision: Decision
   const positionIndex = target.positions.findIndex(item => canonicalSymbol(item.symbol) === canonicalSymbol(symbol));
   const existing = positionIndex >= 0 ? target.positions[positionIndex] : null;
   const executionCurrency=existing?.currency||inferPositionCurrency(symbol,account.cash_currency);
-  const grossAmount=execution.price*execution.quantity;
+  if(existing&&(existing.instrumentType!==execution.instrumentType||existing.contractMultiplier!==execution.contractMultiplier))throw new PortfolioExecutionError(`成交单位与现有持仓不一致：当前为 ${existing.instrumentType} × ${existing.contractMultiplier}`);
+  const grossAmount=execution.price*execution.quantity*execution.contractMultiplier;
   const quoteCurrency=(execution.quoteCurrency||executionCurrency).toUpperCase();const cashCurrency=account.cash_currency.toUpperCase();
   if(quoteCurrency!==executionCurrency.toUpperCase())throw new PortfolioExecutionError(`报价币种必须与证券币种 ${executionCurrency} 一致`);
   let settlement:ExecutionSettlement;
@@ -1762,14 +2234,16 @@ function portfolioAfterExecution(snapshot: PortfolioSnapshot, decision: Decision
     const oldCost = existing?.costPrice == null ? null : Number(existing.costPrice);
     if (oldQuantity > 0 && oldCost == null) throw new PortfolioExecutionError("该持仓尚未设置成本价，请先在组合页补充成本价再记录买入");
     const quantity = oldQuantity + execution.quantity;
-    const quoteFees=settlement.feesCurrency===quoteCurrency?execution.fees:0;const costPrice = ((oldCost || 0) * oldQuantity + execution.price * execution.quantity + quoteFees) / quantity;
+    const quoteFees=settlement.feesCurrency===quoteCurrency?execution.fees:0;const oldMultiplier=existing?.contractMultiplier||execution.contractMultiplier;const costPrice = ((oldCost || 0) * oldQuantity * oldMultiplier + execution.price * execution.quantity * execution.contractMultiplier + quoteFees) / (quantity * execution.contractMultiplier);
     const updated = {
       symbol: existing?.symbol || symbol,
       name: existing?.name || decision.company,
       quantity,
       costPrice,
       price: execution.price,
-      marketValue: quantity * execution.price,
+      instrumentType:execution.instrumentType,
+      contractMultiplier:execution.contractMultiplier,
+      marketValue: quantity * execution.price * execution.contractMultiplier,
       currency: executionCurrency,
       sector: existing?.sector || "",
     };
@@ -1777,12 +2251,12 @@ function portfolioAfterExecution(snapshot: PortfolioSnapshot, decision: Decision
     else target.positions.push(updated);
     target.cashValue-=cashRequired;
   } else {
-    if (!existing || existing.quantity < execution.quantity) throw new PortfolioExecutionError(`可卖数量不足：当前仅有 ${existing?.quantity || 0} 股`);
+    if (!existing || existing.quantity < execution.quantity) throw new PortfolioExecutionError(`可卖数量不足：当前仅有 ${existing?.quantity || 0} ${execution.instrumentType==="option"?"张":"单位"}`);
     const cashReceived=settlement.cashPrincipal-settlement.cashFees;
     if(cashReceived<0)throw new PortfolioExecutionError(`费用不能超过卖出结算所得 ${settlement.cashPrincipal.toFixed(2)} ${account.cash_currency}`);
     const quantity = existing.quantity - execution.quantity;
     if (quantity <= 1e-10) target.positions.splice(positionIndex, 1);
-    else target.positions[positionIndex] = { ...existing, quantity, price: execution.price, marketValue: quantity * execution.price };
+    else target.positions[positionIndex] = { ...existing, quantity, price: execution.price, marketValue: quantity * execution.price * execution.contractMultiplier };
     target.cashValue+=cashReceived;
   }
 
@@ -1793,7 +2267,7 @@ async function currentPortfolio(db:AppDatabase,owner:string){
   let row=await db.select().from(schema.currentPortfolioStates).where(eq(schema.currentPortfolioStates.userId,owner)).limit(1).get();
   if(!row){
     const snapshot=await latestSnapshot(db,owner);if(!snapshot)return null;
-    const input=portfolioInputSchema.parse({currency:snapshot.currency,source:["manual","csv","import"].includes(snapshot.source)?snapshot.source:"manual",accounts:snapshot.accounts.map(account=>({accountKey:account.account_key,name:account.name,cashValue:account.cash_value,cashCurrency:account.cash_currency,positions:account.positions.map(position=>({symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,currency:position.currency,sector:position.sector||""}))}))});
+    const input=portfolioInputSchema.parse({currency:snapshot.currency,source:["manual","csv","import"].includes(snapshot.source)?snapshot.source:"manual",accounts:snapshot.accounts.map(account=>({accountKey:account.account_key,name:account.name,cashValue:account.cash_value,cashCurrency:account.cash_currency,positions:account.positions.map(position=>({symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,instrumentType:position.instrument_type,contractMultiplier:position.contract_multiplier,currency:position.currency,sector:position.sector||""}))}))});
     upsertCurrentPortfolio(db,input,owner,snapshot.created_at,snapshot.created_at,snapshot.id,snapshot.source);
     row={userId:owner,portfolioJson:JSON.stringify({input,snapshotId:snapshot.id,source:snapshot.source}),updatedAt:snapshot.created_at,quotesUpdatedAt:snapshot.created_at};
   }
@@ -1803,7 +2277,7 @@ async function currentPortfolio(db:AppDatabase,owner:string){
 
 function serializeCurrentPortfolio(input:PortfolioInput,updatedAt:string,quotesUpdatedAt:string|null,snapshotId:string,source:string){
   const totals=portfolioTotals(input);
-  const accounts=totals.accounts.map((account,index)=>{const accountId=`current-account-${account.accountKey||index}`;return {id:accountId,account_key:account.accountKey||String(index),name:account.name,cash_value:account.cashValue,cash_currency:account.cashCurrency,positions:account.positions.map((position,positionIndex)=>({id:`current-position-${account.accountKey||index}-${positionIndex}`,snapshot_id:"current",account_id:accountId,account_name:account.name,symbol:position.symbol,name:position.name,quantity:position.quantity,cost_price:position.costPrice??null,price:position.price,market_value:position.marketValue,weight:position.weight,currency:position.currency,sector:position.sector||""}))};});
+  const accounts=totals.accounts.map((account,index)=>{const accountId=`current-account-${account.accountKey||index}`;return {id:accountId,asset_account_id:null,account_key:account.accountKey||String(index),account_type:"brokerage",institution:account.name,name:account.name,cash_value:account.cashValue,cash_currency:account.cashCurrency,positions:account.positions.map((position,positionIndex)=>({id:`current-position-${account.accountKey||index}-${positionIndex}`,snapshot_id:"current",account_id:accountId,account_name:account.name,symbol:position.symbol,name:position.name,quantity:position.quantity,cost_price:position.costPrice??null,price:position.price,instrument_type:position.instrumentType,contract_multiplier:position.contractMultiplier,market_value:position.marketValue,weight:position.weight,currency:position.currency,sector:position.sector||null}))};});
   const positions=accounts.flatMap(account=>account.positions);
   return {id:snapshotId,user_id:LOCAL_OWNER,total_value:totals.totalValue,cash_value:input.cashValue,currency:input.currency,source,created_at:updatedAt,quotes_updated_at:quotesUpdatedAt,totals_by_currency:totals.totalsByCurrency,accounts,positions};
 }
@@ -1811,6 +2285,88 @@ function serializeCurrentPortfolio(input:PortfolioInput,updatedAt:string,quotesU
 function upsertCurrentPortfolio(tx:any,input:PortfolioInput,owner:string,updatedAt:string,quotesUpdatedAt:string|null,snapshotId:string,source:string){
   const portfolioJson=JSON.stringify({input,snapshotId,source});
   tx.insert(schema.currentPortfolioStates).values({userId:owner,portfolioJson,updatedAt,quotesUpdatedAt}).onConflictDoUpdate({target:schema.currentPortfolioStates.userId,set:{portfolioJson,updatedAt,quotesUpdatedAt}}).run();
+}
+
+async function ownedAssetAccount(db:AppDatabase,owner:string,accountId:string){
+  return db.select().from(schema.assetAccounts).where(and(eq(schema.assetAccounts.id,accountId),eq(schema.assetAccounts.userId,owner))).limit(1).get();
+}
+
+async function ownedManualAsset(db:AppDatabase,owner:string,assetId:string){
+  const asset=await db.select().from(schema.manualAssets).where(eq(schema.manualAssets.id,assetId)).limit(1).get();
+  if(!asset)return null;
+  const account=await ownedAssetAccount(db,owner,asset.accountId);
+  return account?{asset,account}:null;
+}
+
+function normalizeAssetCurrency(value:unknown):AssetCurrency|null{
+  const currency=String(value||"CNY").trim().toUpperCase();
+  return currency==="CNY"||currency==="HKD"||currency==="USD"?currency:null;
+}
+
+function parseManualAssetImportText(text:string){
+  const lines=text.replace(/^\uFEFF/,"").split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+  const warnings:string[]=[];
+  if(!lines.length)return {items:[],warnings:["文件没有可读取的内容"]};
+  const rows=lines.map(parseDelimitedRow);
+  const headerAliases:Record<string,string>={
+    name:"name",名称:"name",项目:"name",
+    value:"value",amount:"value",金额:"value",余额:"value",
+    currency:"currency",币种:"currency",
+    asof:"asOf",date:"asOf",日期:"asOf",数据日期:"asOf",
+    assettype:"assetType",type:"assetType",类型:"assetType",
+    note:"note",备注:"note",
+  };
+  const first=rows[0].map(item=>headerAliases[item.trim().toLowerCase().replace(/[\s_-]/g,"")]||"");
+  const hasHeader=first.includes("name")&&first.includes("value");
+  const headers=hasHeader?first:["name","value","currency","asOf","assetType","note"];
+  const dataRows=hasHeader?rows.slice(1):rows;
+  const items:ManualAssetImportItem[]=[];
+  for(let index=0;index<dataRows.length;index+=1){
+    const record:Record<string,string>={};
+    headers.forEach((header,column)=>{if(header)record[header]=dataRows[index][column]?.trim()||"";});
+    const rawDate=record.asOf||new Date().toISOString();
+    const asOf=/^\d{4}-\d{2}-\d{2}$/.test(rawDate)?new Date(`${rawDate}T12:00:00+08:00`).toISOString():rawDate;
+    const candidate={name:record.name,assetType:record.assetType||"cash_balance",value:record.value,currency:(record.currency||"CNY").toUpperCase(),asOf,note:record.note||""};
+    const parsed=manualAssetImportItemSchema.safeParse(candidate);
+    if(parsed.success)items.push(parsed.data);
+    else warnings.push(`第 ${index+(hasHeader?2:1)} 行未导入：${parsed.error.issues.map(issue=>issue.message).join("；")}`);
+  }
+  return {items,warnings};
+}
+
+function parseDelimitedRow(line:string){
+  const delimiter=line.includes("\t")?"\t":",";
+  const result:string[]=[];let current="";let quoted=false;
+  for(let index=0;index<line.length;index+=1){
+    const character=line[index];
+    if(character==='"'){
+      if(quoted&&line[index+1]==='"'){current+='"';index+=1;}else quoted=!quoted;
+    }else if(character===delimiter&&!quoted){result.push(current);current="";}
+    else current+=character;
+  }
+  result.push(current);
+  return result;
+}
+
+async function recordCurrentTotalAssetsSnapshot(
+  db:AppDatabase,
+  owner:string,
+  now:()=>Date,
+  source:string,
+){
+  const portfolio=await currentPortfolio(db,owner);
+  const cachedFx=await db.select().from(schema.fxRateCache).where(eq(schema.fxRateCache.id,FX_CACHE_ID)).limit(1).get();
+  const at=now();
+  const fx:AssetFx|null=cachedFx?{
+    ratesPerUsd:{USD:cachedFx.usdPerUsd,CNY:cachedFx.cnyPerUsd,HKD:cachedFx.hkdPerUsd},
+    asOf:cachedFx.quoteAsOf,
+    source:cachedFx.source,
+    fetchedAt:cachedFx.fetchedAt,
+    cached:true,
+    stale:at.getTime()-Date.parse(cachedFx.fetchedAt)>FX_CACHE_TTL_MS,
+  }:null;
+  const overview=await totalAssetsOverview(db,owner,portfolio,fx,"CNY",at);
+  return db.transaction(tx=>insertTotalAssetSnapshot(tx,owner,overview,source,at.toISOString()));
 }
 
 function parseCurrentPortfolioJson(value:string){try{const stored=JSON.parse(value) as {input?:unknown;snapshotId?:unknown;source?:unknown};const parsed=portfolioInputSchema.safeParse(stored.input??stored);if(!parsed.success)return null;return {input:parsed.data,snapshotId:String(stored.snapshotId||"current"),source:String(stored.source||parsed.data.source)};}catch{return null;}}
@@ -1823,6 +2379,32 @@ async function updateCurrentPortfolioQuotes(db:AppDatabase,owner:string,quotes:A
   const prices=new Map(quotes.filter(quote=>quote.status==="available"&&Number.isFinite(Number(quote.price))).map(quote=>[canonicalSymbol(quote.symbol),Number(quote.price)]));
   let changed=false;const accounts=stored.input.accounts.map(account=>({...account,positions:account.positions.map(position=>{const price=prices.get(canonicalSymbol(position.symbol));if(price==null||price===position.price)return position;changed=true;return {...position,price};})}));
   const next=changed?portfolioInputSchema.parse({...stored.input,accounts}):stored.input;upsertCurrentPortfolio(db,next,owner,row.updatedAt,fetchedAt,stored.snapshotId,stored.source);
+}
+
+async function refreshAgentPortfolioQuotes(db:AppDatabase,owner:string,marketData:MarketDataProvider,now:()=>Date,maxAgeMs:number){
+  const before=await currentPortfolio(db,owner);const requestedAt=now().toISOString();
+  const symbols=[...new Set((before?.positions||[]).map(position=>String(position.symbol).trim()).filter(Boolean))];
+  if(!before||!symbols.length)return {portfolio:before,quoteFreshness:{status:"not_applicable",code:null,requestedAt,refreshedAt:null,maxAgeSeconds:Math.round(maxAgeMs/1000),items:[]}};
+  let quotes:MarketDataQuote[];
+  try{quotes=marketData.quotes?await marketData.quotes(symbols):await Promise.all(symbols.map(symbol=>marketData.quote(symbol)));}
+  catch(error){const message=error instanceof Error?error.message:"行情刷新失败";quotes=symbols.map(symbol=>({symbol,status:"error",priceMode:"unavailable",error:message}));}
+  const refreshedAt=now().toISOString();
+  const returnedQuotes=new Map(quotes.map(quote=>[canonicalSymbol(quote.symbol),quote]));
+  const evaluatedQuotes=symbols.map(symbol=>returnedQuotes.get(canonicalSymbol(symbol))||({symbol,status:"error",priceMode:"unavailable",error:"行情提供方未返回该标的"} as MarketDataQuote));
+  const items=evaluatedQuotes.map(quote=>{
+    const ingestedAt=quote.ingestedAt?Date.parse(quote.ingestedAt):NaN;
+    const expired=Number.isFinite(ingestedAt)&&new Date(refreshedAt).getTime()-ingestedAt>maxAgeMs;
+    const available=quote.status==="available"&&Number.isFinite(Number(quote.price));
+    const status=available&&!expired?"fresh":expired?"stale":"unavailable";
+    return {symbol:quote.symbol,status,source:quote.source||null,asOf:quote.asOf||null,ingestedAt:quote.ingestedAt||null,priceMode:quote.priceMode||"unavailable",error:expired?`行情采集时间超过 ${Math.round(maxAgeMs/1000)} 秒`:quote.error||null};
+  });
+  const freshSymbols=new Set(items.filter(item=>item.status==="fresh").map(item=>canonicalSymbol(item.symbol)));
+  const freshQuotes=evaluatedQuotes.filter(quote=>freshSymbols.has(canonicalSymbol(quote.symbol)));
+  if(freshQuotes.length)await updateCurrentPortfolioQuotes(db,owner,freshQuotes,refreshedAt);
+  const portfolio=await currentPortfolio(db,owner);const freshCount=items.filter(item=>item.status==="fresh").length;
+  const status=freshCount===items.length?"fresh":freshCount?"partial":"unavailable";
+  const code=status==="fresh"?null:status==="partial"?"agent_context_quotes_partial":"agent_context_quotes_unavailable";
+  return {portfolio,quoteFreshness:{status,code,requestedAt,refreshedAt:freshCount?refreshedAt:null,maxAgeSeconds:Math.round(maxAgeMs/1000),items}};
 }
 
 async function recordPortfolioDailyClose(db:AppDatabase,owner:string,now:Date){
@@ -1839,7 +2421,7 @@ function insertPortfolioSnapshot(tx: any, input: PortfolioInput, owner: string, 
   tx.insert(schema.portfolioSnapshots).values({ id, userId: owner, totalValue: totals.totalValue, cashValue: input.cashValue, currency: input.currency, source, createdAt }).run();
   const accountRows = totals.accounts.map(account => ({ account, id: crypto.randomUUID() }));
   tx.insert(schema.snapshotAccounts).values(accountRows.map(({ account, id: accountId }) => ({ id: accountId, snapshotId: id, accountKey: account.accountKey || crypto.randomUUID(), name: account.name, cashValue: account.cashValue, cashCurrency: account.cashCurrency }))).run();
-  const positionRows = accountRows.flatMap(({ account, id: accountId }) => account.positions.map(item => ({ id: crypto.randomUUID(), snapshotId: id, accountId, symbol: item.symbol, name: item.name, quantity: item.quantity, costPrice: item.costPrice ?? null, price: item.price, marketValue: item.marketValue, weight: item.weight, currency: item.currency, sector: item.sector || null })));
+  const positionRows = accountRows.flatMap(({ account, id: accountId }) => account.positions.map(item => ({ id: crypto.randomUUID(), snapshotId: id, accountId, symbol: item.symbol, name: item.name, quantity: item.quantity, costPrice: item.costPrice ?? null, price: item.price, instrumentType:item.instrumentType,contractMultiplier:item.contractMultiplier,marketValue: item.marketValue, weight: item.weight, currency: item.currency, sector: item.sector || null })));
   if (positionRows.length) tx.insert(schema.snapshotPositions).values(positionRows).run();
   return id;
 }
@@ -2018,6 +2600,13 @@ async function buildActionQueue(db: AppDatabase, rows: DecisionRow[]) {
     }
   }
   return items.sort((a, b) => Number(b.overdue) - Number(a.overdue) || String(a.dueAt || "9999").localeCompare(String(b.dueAt || "9999")));
+}
+
+function disciplineErrorReply(reply: FastifyReply, error: unknown) {
+  if (error instanceof DisciplineError) {
+    return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+  }
+  throw error;
 }
 
 export function assertSafeApiPort(port:number,profile=process.env.INVESTRACE_PROFILE){

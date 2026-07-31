@@ -153,7 +153,7 @@ export const decisionFieldProfiles = {
 export function portfolioTotals(input: PortfolioInput) {
   const normalizedAccounts = input.accounts.map((account) => ({
     ...account,
-    positions: account.positions.map((item) => ({ ...item, marketValue: item.quantity * item.price })),
+    positions: account.positions.map((item) => ({ ...item, marketValue: item.quantity * item.price * item.contractMultiplier })),
   }));
   const totalsByCurrency = normalizedAccounts.reduce<Record<string, number>>((totals, account) => {
     totals[account.cashCurrency] = (totals[account.cashCurrency] || 0) + account.cashValue;

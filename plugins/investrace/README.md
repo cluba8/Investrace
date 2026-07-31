@@ -1,31 +1,32 @@
 # Investrace MCP plugin
 
+Version 0.3.0 exposes 21 native tools and adds structured option contract units, append-only execution correction, and operation-level quote-freshness policy. Option quantity is contracts and requires an explicit multiplier.
+
 This directory is the versioned, self-contained consumer artifact. It is independent of the Investrace source checkout and caller working directory after installation.
+
+## Start here
+
+Follow [GETTING_STARTED.md](GETTING_STARTED.md) for the single authoritative, end-to-end workflow. It covers:
+
+- Node.js 22+ and workspace prerequisites;
+- source checkout or versioned archive entry points;
+- development (`4175`/`8799`) and production (`4174`/`8798`) service startup;
+- deterministic `/api/health` verification;
+- project-only installation, new-session loading, browser authorization, and `investrace_context` verification;
+- versioned investment-discipline query, validation, lifecycle, evidence, and compliance tools;
+- safe handling of existing unmanaged MCP configuration, troubleshooting, upgrade, and uninstall.
+
+Do not rely on an isolated command snippet without first selecting the correct service environment in that guide.
 
 ## Boundaries
 
 - Development repository: builds and tests this artifact.
-- Running service: the separately running local Investrace API, normally `http://127.0.0.1:8798`.
-- Installed artifact: copied into one trusted workspace at `.codex/plugins/investrace`.
-- Agent scope: the workspace `.codex/config.toml` registers the MCP server only for sessions rooted in that trusted workspace. No user-level or global Codex configuration is changed.
-
-## Install or upgrade one workspace
-
-```bash
-node scripts/install-workspace.mjs --workspace /absolute/path/to/trusted/workspace
-```
-
-The command atomically replaces the workspace copy, installs its Skill at `.agents/skills/investrace`, and manages one marked `[mcp_servers.investrace]` block in the project `.codex/config.toml`. The host auto-approves only `context`, `assets_context`, and `validate`; every mutation defaults to a tool approval prompt and still requires its API confirmation field. Restart or open a new Agent conversation in that workspace after installation.
-
-## Uninstall
-
-```bash
-node /absolute/path/to/installed/.codex/plugins/investrace/scripts/install-workspace.mjs \
-  --workspace /absolute/path/to/trusted/workspace \
-  --uninstall
-```
-
-This removes only the installed Investrace plugin, its workspace Skill, and the marked project MCP block. It does not remove credentials or modify the running service.
+- Running service: a separate local Investrace API; production defaults to `http://127.0.0.1:8798`, development to `http://127.0.0.1:8799`.
+- Installed artifact: copied into one existing, writable, trusted workspace at `.codex/plugins/investrace`.
+- Agent scope: workspace `.codex/config.toml` registration applies only to new sessions rooted in that trusted workspace. No user-level or global Codex configuration is changed.
+- Discipline scope: `investrace_context` includes only compact active summaries. Use `investrace_disciplines` for scenario/instrument filters; every discipline mutation remains confirmation- and idempotency-gated.
+- Freshness scope: `quote_freshness_required` prevents treating fallback quotes as current; it does not block separately confirmed discipline metadata, case lifecycle, exact historical execution/correction, deposit, or manual-valuation records.
+- Execution units: option `quantity` is contracts and requires explicit `instrumentType: option` plus `contractMultiplier`. `investrace_correct_execution` appends an audited correction for the latest execution and never overwrites the original row.
 
 ## Development diagnostics
 

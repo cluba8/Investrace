@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 type Pairing = { userCode:string;clientId:string;label:string;scopes:string[];status:string;expiresAt:string;approvedAt:string|null };
 type AgentToken = { id:string;clientId:string;label:string;scopes:string[];createdAt:string;lastUsedAt:string|null;revokedAt:string|null;status:"active"|"revoked" };
 
-const scopeLabels:Record<string,string>={"journal:full_access":"完整使用投轨：读取信息、记录决策、创建提醒及补录成交","context:read":"读取当前组合与历史决策","decision:validate":"预检决策完整性","decision:write":"创建草稿或固化决策","notification:write":"根据你的明确提醒请求创建多渠道提醒","execution:write":"在你明确确认后补录成交并更新持仓"};
+const scopeLabels:Record<string,string>={"journal:full_access":"完整使用投轨：读取组合与总资产、记录决策、创建提醒、补录成交及确认后的手工估值","context:read":"读取当前组合与历史决策","assets:write":"在明确确认后追加银行、支付或理财账户的手工估值","decision:validate":"预检决策完整性","decision:write":"创建草稿或固化决策","notification:write":"根据你的明确提醒请求创建多渠道提醒","execution:write":"在你明确确认后补录成交并更新持仓"};
 
 export function AgentAccessClient({initialCode}:{initialCode:string}) {
   const code=initialCode.trim().toUpperCase();

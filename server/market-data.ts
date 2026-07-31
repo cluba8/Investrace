@@ -57,8 +57,9 @@ export function createMarketDataProvider(env:ProviderEnvironment=process.env,fet
 
 export function createHttpMarketDataProvider(config:{baseUrl:string;token?:string;timeoutMs?:number;batchTimeoutMs?:number},fetcher:Fetcher=fetch):MarketDataProvider {
   const baseUrl=config.baseUrl.replace(/\/$/,"");const timeoutMs=config.timeoutMs||8000;const batchTimeoutMs=config.batchTimeoutMs||25000;
-  const fallbackCapabilities=Object.fromEntries(marketDataCapabilities.map(item=>[item,true])) as MarketDataCapabilityMap;
   let statusCache:{expiresAt:number;value:MarketDataStatus}|null=null;
+  let supportsDynamicResolve=false;
+  const instrumentCache=new Map<string,string>();
   const request=async(path:string,requestTimeoutMs=timeoutMs,init:RequestInit={})=>{
     if(!baseUrl)throw new MarketDataUnavailableError("quotes","MARKET_DATA_PROVIDER=http 但未设置 MARKET_DATA_URL");
     const headers:Record<string,string>={accept:"application/json",...(init.headers as Record<string,string>|undefined)};if(config.token)headers.authorization=`Bearer ${config.token}`;
@@ -70,37 +71,103 @@ export function createHttpMarketDataProvider(config:{baseUrl:string;token?:strin
     if(!baseUrl)return {...base,available:false,capabilities:noCapabilities(),message:"缺少 MARKET_DATA_URL"};
     let value:MarketDataStatus;
     try{
-      const response=await request("/v1/capabilities");
-      if(response.status===404)value={...base,available:true,capabilities:fallbackCapabilities,message:"已连接兼容旧版协议的数据服务"};
-      else if(!response.ok)value={...base,available:false,capabilities:noCapabilities(),message:`能力检查返回 ${response.status}`};
+      const response=await request("/openapi.json");
+      if(!response.ok)value={...base,available:false,capabilities:noCapabilities(),message:`MarketCow 接口发现返回 ${response.status}`};
       else{
-        const payload=await response.json() as Record<string,unknown>;const advertised=(payload.capabilities||{}) as Record<string,unknown>;
-        const capabilities=Object.fromEntries(marketDataCapabilities.map(item=>[item,advertised[item]===true])) as MarketDataCapabilityMap;
-        value={...base,provider:String((payload.provider as Record<string,unknown>|undefined)?.id||payload.providerId||"http"),available:true,capabilities,message:"数据提供方已连接"};
+        const payload=await response.json() as {info?:{title?:unknown;version?:unknown};paths?:Record<string,unknown>};
+        const paths=payload.paths||{};const has=(path:string)=>Object.hasOwn(paths,path);
+        supportsDynamicResolve=has("/v1/instruments:resolve/query");
+        const adapterReady=has("/v1/quotes/query")&&has("/v1/market-bars/query")&&has("/v1/instruments:resolve");
+        const capabilities:MarketDataCapabilityMap={
+          search:has("/v1/instruments/search"),
+          quotes:adapterReady,
+          history:adapterReady,
+          fx:has("/v1/fx"),
+          fundamentals:has("/v1/fundamentals"),
+        };
+        const provider=[payload.info?.title,payload.info?.version].filter(Boolean).join(" ")||"MarketCow";
+        value={...base,provider,available:adapterReady,capabilities,message:adapterReady?"MarketCow 数据服务已连接":"MarketCow 缺少所需行情接口"};
       }
-    }catch(error){value={...base,available:false,capabilities:fallbackCapabilities,message:error instanceof Error?error.message:"数据提供方不可用"};}
+    }catch(error){value={...base,available:false,capabilities:noCapabilities(),message:error instanceof Error?error.message:"数据提供方不可用"};}
     statusCache={expiresAt:Date.now()+30_000,value};return value;
   };
   const ensure=async(capability:MarketDataCapability)=>{const current=await status();if(!current.capabilities[capability])throw new MarketDataUnavailableError(capability,`数据提供方未声明 ${capability} 能力`);};
+  const resolveExternalSymbols=async(externals:string[])=>{
+    const results=new Map<string,{canonical?:string;error?:string}>();
+    if(supportsDynamicResolve){
+      for(const group of chunk(externals,20)){
+        const response=await request("/v1/instruments:resolve/query",batchTimeoutMs,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({namespace:"provider:longport",symbols:group})});
+        if(!response.ok)throw new Error(`证券市场批量解析返回 ${response.status}`);
+        const payload=await response.json() as {items?:Array<Record<string,unknown>>};
+        for(const item of payload.items||[]){
+          const external=String(item.external_symbol||"").trim().toUpperCase();
+          const instrumentId=String(item.instrument_id||"").trim().toUpperCase();
+          const error=item.error as Record<string,unknown>|undefined;
+          if(String(item.status)==="resolved"&&canonicalInstrumentPattern.test(instrumentId))results.set(external,{canonical:instrumentId});
+          else results.set(external,{error:`${String(error?.code||"unresolved")}: ${String(error?.message||"证券市场无法解析")}`});
+        }
+      }
+      return results;
+    }
+    await Promise.all(externals.map(async external=>{
+      const response=await request(`/v1/instruments:resolve?namespace=provider%3Alongport&external_symbol=${encodeURIComponent(external)}`);
+      if(response.status===404){results.set(external,{error:"instrument_mapping_not_found"});return;}
+      if(!response.ok){results.set(external,{error:`resolver_http_${response.status}`});return;}
+      const payload=await response.json() as Record<string,unknown>;const instrumentId=String(payload.instrument_id||"").trim().toUpperCase();
+      results.set(external,canonicalInstrumentPattern.test(instrumentId)?{canonical:instrumentId}:{error:"invalid_instrument_id"});
+    }));
+    return results;
+  };
+  const resolveInstruments=async(symbols:string[])=>{
+    const requested=symbols.map(symbol=>{
+      const deterministic=deterministicCanonicalSymbol(symbol);if(deterministic)return {symbol,canonical:deterministic};
+      const external=longPortExternalSymbol(symbol);const cached=instrumentCache.get(`provider:longport|${external}`);
+      return cached?{symbol,canonical:cached}:{symbol,external};
+    });
+    const externals=[...new Set(requested.flatMap(item=>"external" in item&&item.external?[item.external]:[]))];
+    const resolutions=externals.length?await resolveExternalSymbols(externals):new Map<string,{canonical?:string;error?:string}>();
+    return requested.map(item=>{
+      if("canonical" in item&&item.canonical)return {symbol:item.symbol,normalized:item.canonical};
+      const external=("external" in item&&item.external)||longPortExternalSymbol(item.symbol);const resolution=resolutions.get(external);
+      if(resolution?.canonical){
+        instrumentCache.set(`provider:longport|${external}`,resolution.canonical);
+        return {symbol:item.symbol,normalized:resolution.canonical};
+      }
+      return {symbol:item.symbol,error:`MarketCow 无法解析证券市场：${item.symbol}${resolution?.error?`（${resolution.error}）`:""}`};
+    });
+  };
+  const resolveInstrument=async(symbol:string)=>{
+    const [resolved]=await resolveInstruments([symbol]);
+    if(!resolved.normalized)throw new Error(resolved.error||`MarketCow 无法解析证券市场：${symbol}`);
+    return resolved.normalized;
+  };
   const quote=async(symbol:string):Promise<MarketDataQuote>=>{
-    try{await ensure("quotes");const normalized=normalizeProviderSymbol(symbol);const startedAt=performance.now();const response=await request(`/v1/quotes/${encodeURIComponent(normalized)}?provider=longport&refresh=true`);const latencyMs=performance.now()-startedAt;if(!response.ok)throw new Error(`行情服务返回 ${response.status}`);return normalizeQuote(symbol,await response.json() as Record<string,unknown>,latencyMs);}
+    try{await ensure("quotes");const normalized=await resolveInstrument(symbol);const startedAt=performance.now();const response=await request(`/v1/quotes/${encodeURIComponent(normalized)}?provider=longport&refresh=true`);const latencyMs=performance.now()-startedAt;if(!response.ok)throw new Error(`行情服务返回 ${response.status}`);return normalizeQuote(symbol,normalized,await response.json() as Record<string,unknown>,latencyMs);}
     catch(error){return {symbol,status:error instanceof MarketDataUnavailableError?"unavailable":"error",priceMode:"unavailable",error:error instanceof Error?error.message:"行情服务不可用"};}
   };
   const quotes=async(symbols:string[]):Promise<MarketDataQuote[]>=>{
     if(!symbols.length)return [];
     try{
       await ensure("quotes");
-      const requested=symbols.map(symbol=>({symbol,normalized:normalizeProviderSymbol(symbol)}));
-      const startedAt=performance.now();const response=await request("/v1/quotes/query",batchTimeoutMs,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({symbols:requested.map(item=>item.normalized),provider:"longport",refresh:true,allow_fallback:false})});const latencyMs=performance.now()-startedAt;
-      if(response.status===404||response.status===405)return Promise.all(symbols.map(quote));
-      if(!response.ok)return requested.map(({symbol})=>({symbol,status:"error",priceMode:"unavailable",latencyMs,error:`批量行情服务返回 ${response.status}`}));
-      const payload=await response.json() as {items?:Array<Record<string,unknown>>;errors?:Array<Record<string,unknown>>};
-      const items=new Map((payload.items||[]).map(item=>[String(item.symbol||"").toUpperCase(),item]));
-      const errors=new Map((payload.errors||[]).map(item=>[String(item.symbol||"").toUpperCase(),String(item.error||"行情不可用")]));
-      return requested.map(({symbol,normalized})=>{
-        const item=items.get(normalized.toUpperCase());
-        if(item)return normalizeQuote(symbol,item,latencyMs);
-        return {symbol,status:"error",priceMode:"unavailable",latencyMs,error:errors.get(normalized.toUpperCase())||"批量行情未返回该标的"};
+      const requested=await resolveInstruments(symbols);
+      const resolved=requested.filter((item):item is {symbol:string;normalized:string}=>"normalized" in item);
+      const payloads=await Promise.all(chunk(resolved,20).map(async group=>{
+        const startedAt=performance.now();const response=await request("/v1/quotes/query",batchTimeoutMs,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({symbols:group.map(item=>item.normalized),provider:"longport",refresh:true,allow_fallback:false})});const latencyMs=performance.now()-startedAt;
+        if(!response.ok)throw new Error(`批量行情服务返回 ${response.status}`);
+        return {payload:await response.json() as {items?:Array<Record<string,unknown>>;errors?:Array<Record<string,unknown>>},latencyMs};
+      }));
+      const items=new Map<string,{item:Record<string,unknown>;latencyMs:number}>();const errors=new Map<string,{error:string;latencyMs:number}>();
+      for(const {payload,latencyMs} of payloads){
+        for(const item of payload.items||[])items.set(String(item.symbol||"").toUpperCase(),{item,latencyMs});
+        for(const item of payload.errors||[])errors.set(String(item.symbol||"").toUpperCase(),{error:String(item.error||"行情不可用"),latencyMs});
+      }
+      return requested.map(item=>{
+        if(item.normalized==null)return {symbol:item.symbol,status:"unavailable",priceMode:"unavailable",error:item.error} as MarketDataQuote;
+        const {symbol,normalized}=item;
+        const success=items.get(normalized.toUpperCase());
+        if(success)return normalizeQuote(symbol,normalized,success.item,success.latencyMs);
+        const failure=errors.get(normalized.toUpperCase());
+        return {symbol,status:"error",priceMode:"unavailable",latencyMs:failure?.latencyMs,error:failure?.error||"批量行情未返回该标的"};
       });
     }catch(error){
       const message=error instanceof Error?error.message:"批量行情服务不可用";
@@ -112,7 +179,7 @@ export function createHttpMarketDataProvider(config:{baseUrl:string;token?:strin
     search:async(query,limit=12)=>{await ensure("search");const response=await request(`/v1/instruments/search?q=${encodeURIComponent(query)}&limit=${limit}`);if(!response.ok)return [];const payload=await response.json() as {items?:Array<Record<string,unknown>>};return payload.items||[];},
     fundamentals:async(limit=5000)=>{await ensure("fundamentals");const response=await request(`/v1/fundamentals?limit=${limit}`);if(!response.ok)return [];const payload=await response.json() as {items?:Array<Record<string,unknown>>};return payload.items||[];},
     quote,quotes,
-    history:async(symbol)=>{await ensure("history");const response=await request(`/v1/quotes/${encodeURIComponent(normalizeProviderSymbol(symbol))}/history?range=5d&interval=1d&adjustment=raw&refresh=true&limit=10`);if(!response.ok)throw new Error(`历史行情服务返回 ${response.status}`);const payload=await response.json() as {bars?:Array<Record<string,unknown>>};return (payload.bars||[]).map(item=>({barAt:String(item.barAt||item.bar_at||""),close:Number(item.close),open:numberOrUndefined(item.open),high:numberOrUndefined(item.high),low:numberOrUndefined(item.low),volume:numberOrUndefined(item.volume)})).filter(item=>item.barAt&&Number.isFinite(item.close));},
+    history:async(symbol)=>{await ensure("history");const normalized=await resolveInstrument(symbol);const response=await request(`/v1/quotes/${encodeURIComponent(normalized)}/history?range=5d&interval=1d&adjustment=raw&refresh=true&limit=10`);if(!response.ok)throw new Error(`历史行情服务返回 ${response.status}`);const payload=await response.json() as {bars?:Array<Record<string,unknown>>};return (payload.bars||[]).map(item=>({barAt:String(item.barAt||item.bar_at||""),close:Number(item.close),open:numberOrUndefined(item.open),high:numberOrUndefined(item.high),low:numberOrUndefined(item.low),volume:numberOrUndefined(item.volume)})).filter(item=>item.barAt&&Number.isFinite(item.close));},
     fx:async()=>{await ensure("fx");const response=await request("/v1/fx?base=USD&symbols=CNY,HKD");if(response.ok){const payload=await response.json() as Record<string,unknown>;const rates=(payload.rates||payload.ratesPerUsd||payload.rates_per_usd||{}) as Record<string,unknown>;return validateFx({ratesPerUsd:{USD:1,CNY:Number(rates.CNY),HKD:Number(rates.HKD)},asOf:String(payload.asOf||payload.as_of||""),source:String(payload.source||"market-data-provider"),cached:Boolean(payload.cached)});}
       if(response.status!==404)throw new Error(`汇率服务返回 ${response.status}`);
       const quotes=await Promise.all(["CNY=X","HKD=X"].map(quote));if(quotes.some(item=>item.status!=="available"))throw new Error("数据提供方没有可用汇率");return validateFx({ratesPerUsd:{USD:1,CNY:Number(quotes[0].price),HKD:Number(quotes[1].price)},asOf:[quotes[0].asOf,quotes[1].asOf].filter(Boolean).sort().at(0)||new Date().toISOString(),source:[...new Set(quotes.map(item=>item.source).filter(Boolean))].join(" + ")||"market-data-provider",cached:quotes.some(item=>item.priceMode==="cached")});
@@ -123,16 +190,20 @@ export function createHttpMarketDataProvider(config:{baseUrl:string;token?:strin
 function validateFx(value:MarketDataFx){if(!(value.ratesPerUsd.CNY>0&&value.ratesPerUsd.HKD>0))throw new Error("数据提供方返回了无效汇率");return value;}
 function numberOrNull(value:unknown){return value==null?null:Number(value);}
 function numberOrUndefined(value:unknown){return value==null?undefined:Number(value);}
-function normalizeQuote(symbol:string,item:Record<string,unknown>,latencyMs?:number):MarketDataQuote{const price=Number(item.price);if(!(price>=0)||!providerQuoteMatches(symbol,item))return {symbol,status:"unavailable",priceMode:"unavailable",latencyMs,error:"Provider 返回的证券与请求市场不匹配"};return {symbol,status:"available",price,changePct:numberOrNull(item.changePct??item.change_pct),asOf:String(item.asOf||item.quote_at||item.valuation_as_of||item.observed_at||item.fetched_at||""),ingestedAt:String(item.ingestedAt||item.ingested_at||""),latencyMs,name:String(item.name||""),exchange:String(item.exchange||""),market:String(item.market||""),currency:String(item.currency||""),source:String(item.source||""),priceMode:Boolean(item.cached??item.is_cached)?"cached":"realtime"};}
-function normalizeProviderSymbol(symbol:string){const value=symbol.trim().toUpperCase().replace(/\.(US|NYSE|NASDAQ)$/,"");return /\.(HK|SH|SS|SZ|BJ)$/.test(value)?value:value.replace(/\./g,"-");}
-function providerQuoteMatches(input:string,item:Record<string,unknown>){
-  const requested=normalizeProviderSymbol(input);const returned=String(item.symbol||"").trim().toUpperCase();if(!returned)return false;
-  const exchange=String(item.exchange||"").toUpperCase();
-  if(/\.(SH|SS)$/.test(requested)&&exchange&&!(["XSHG","SH","SSE"].includes(exchange)))return false;
-  if(/\.SZ$/.test(requested)&&exchange&&!(["XSHE","SZ","SZSE"].includes(exchange)))return false;
-  if(/\.BJ$/.test(requested)&&exchange&&!(["XBSE","BSE","BJ"].includes(exchange)))return false;
-  if(/\.HK$/.test(requested)&&exchange&&!(["XHKG","HKEX","HKG","HK"].includes(exchange)))return false;
-  const requestedDigits=requested.replace(/\D/g,"");const returnedDigits=returned.replace(/\D/g,"");
-  if(requestedDigits&&/\.(HK|SH|SS|SZ|BJ)$/.test(requested))return requestedDigits.padStart(requested.endsWith(".HK")?4:6,"0")===returnedDigits.padStart(requested.endsWith(".HK")?4:6,"0");
-  return returned.replace(/\.(US|NYSE|NASDAQ)$/," ").trim().replace(/\./g,"-")===requested.replace(/\./g,"-");
+function normalizeQuote(symbol:string,canonical:string,item:Record<string,unknown>,latencyMs?:number):MarketDataQuote{const price=Number(item.price);if(!(price>=0)||!providerQuoteMatches(canonical,item))return {symbol,status:"unavailable",priceMode:"unavailable",latencyMs,error:"Provider 返回的证券与请求市场不匹配"};return {symbol,status:"available",price,changePct:numberOrNull(item.changePct??item.change_pct),asOf:String(item.asOf||item.quote_at||item.valuation_as_of||item.observed_at||item.fetched_at||""),ingestedAt:String(item.ingestedAt||item.ingested_at||""),latencyMs,name:String(item.name||""),exchange:String(item.exchange||""),market:String(item.market||""),currency:String(item.currency||""),source:String(item.source||""),priceMode:Boolean(item.cached??item.is_cached)?"cached":"realtime"};}
+const canonicalInstrumentPattern=/^[A-Z0-9][A-Z0-9.-]{0,31}\.[A-Z0-9]{4}$/;
+function deterministicCanonicalSymbol(symbol:string){
+  const value=symbol.trim().toUpperCase().replace(/\s/g,"");let match:RegExpMatchArray|null;
+  if((match=value.match(/^(\d{6})\.(SH|SS)$/)))return `${match[1]}.XSHG`;
+  if((match=value.match(/^(\d{6})\.SZ$/)))return `${match[1]}.XSHE`;
+  if((match=value.match(/^(\d{6})\.BJ$/)))return `${match[1]}.XBSE`;
+  if((match=value.match(/^(\d{1,5})\.HK$/)))return `${String(Number(match[1]))}.XHKG`;
+  if((match=value.match(/^(.+)\.NASDAQ$/)))return `${match[1]}.XNAS`;
+  if((match=value.match(/^(.+)\.NYSE$/)))return `${match[1]}.XNYS`;
+  if((match=value.match(/^(.+)\.(ARCA|NYSEARCA)$/)))return `${match[1]}.ARCX`;
+  if(/\.(XSHG|XSHE|XBSE|XHKG|XNAS|XNYS|ARCX|XASE)$/.test(value))return value;
+  return null;
 }
+function longPortExternalSymbol(symbol:string){const value=symbol.trim().toUpperCase().replace(/\s/g,"").replace(/\.US$/,"");return `${value}.US`;}
+function providerQuoteMatches(canonical:string,item:Record<string,unknown>){const returned=String(item.symbol||item.instrument_id||"").trim().toUpperCase();return returned===canonical.toUpperCase();}
+function chunk<T>(items:T[],size:number){const groups:T[][]=[];for(let index=0;index<items.length;index+=size)groups.push(items.slice(index,index+size));return groups;}

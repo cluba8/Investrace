@@ -33,12 +33,102 @@ export const portfolioValueCloses = sqliteTable("portfolio_value_closes", {
 export const snapshotAccounts = sqliteTable("snapshot_accounts", {
   id: text("id").primaryKey(),
   snapshotId: text("snapshot_id").notNull().references(() => portfolioSnapshots.id),
+  assetAccountId: text("asset_account_id"),
   accountKey: text("account_key").notNull(),
   name: text("name").notNull(),
+  accountType: text("account_type").notNull().default("brokerage"),
+  institution: text("institution").notNull().default(""),
   cashValue: real("cash_value").notNull(),
   cashCurrency: text("cash_currency").notNull(),
 }, (table) => [
   index("snapshot_accounts_snapshot_idx").on(table.snapshotId, table.name),
+  index("snapshot_accounts_asset_account_idx").on(table.assetAccountId),
+]);
+
+export const assetAccounts = sqliteTable("asset_accounts", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  accountKey: text("account_key").notNull(),
+  accountType: text("account_type").notNull(),
+  institution: text("institution").notNull().default(""),
+  name: text("name").notNull(),
+  baseCurrency: text("base_currency").notNull(),
+  valuationMode: text("valuation_mode").notNull(),
+  includeInTotalAssets: integer("include_in_total_assets", { mode: "boolean" }).notNull().default(true),
+  staleAfterDays: integer("stale_after_days"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  archivedAt: text("archived_at"),
+}, (table) => [
+  uniqueIndex("asset_accounts_user_key_idx").on(table.userId, table.accountKey),
+  index("asset_accounts_user_type_idx").on(table.userId, table.accountType, table.archivedAt),
+]);
+
+export const manualAssets = sqliteTable("manual_assets", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull().references(() => assetAccounts.id),
+  name: text("name").notNull(),
+  assetType: text("asset_type").notNull(),
+  currency: text("currency").notNull(),
+  note: text("note").notNull().default(""),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  archivedAt: text("archived_at"),
+}, (table) => [
+  index("manual_assets_account_idx").on(table.accountId, table.archivedAt),
+]);
+
+export const manualAssetValuations = sqliteTable("manual_asset_valuations", {
+  id: text("id").primaryKey(),
+  manualAssetId: text("manual_asset_id").notNull().references(() => manualAssets.id),
+  value: real("value").notNull(),
+  currency: text("currency").notNull(),
+  asOf: text("as_of").notNull(),
+  recordedAt: text("recorded_at").notNull(),
+  source: text("source").notNull().default("manual"),
+  note: text("note").notNull().default(""),
+  idempotencyKey: text("idempotency_key"),
+}, (table) => [
+  index("manual_asset_valuations_asset_time_idx").on(table.manualAssetId, table.asOf, table.recordedAt),
+  uniqueIndex("manual_asset_valuations_idempotency_idx").on(table.manualAssetId, table.idempotencyKey),
+]);
+
+export const totalAssetSnapshots = sqliteTable("total_asset_snapshots", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  displayCurrency: text("display_currency").notNull(),
+  status: text("status").notNull(),
+  totalValue: real("total_value"),
+  totalsJson: text("totals_json").notNull(),
+  issuesJson: text("issues_json").notNull(),
+  source: text("source").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("total_asset_snapshots_user_created_idx").on(table.userId, table.createdAt),
+]);
+
+export const totalAssetSnapshotItems = sqliteTable("total_asset_snapshot_items", {
+  id: text("id").primaryKey(),
+  snapshotId: text("snapshot_id").notNull().references(() => totalAssetSnapshots.id),
+  accountId: text("account_id").notNull(),
+  accountKey: text("account_key").notNull(),
+  accountName: text("account_name").notNull(),
+  accountType: text("account_type").notNull(),
+  institution: text("institution").notNull().default(""),
+  assetId: text("asset_id"),
+  assetName: text("asset_name").notNull(),
+  assetType: text("asset_type").notNull(),
+  nativeValue: real("native_value").notNull(),
+  nativeCurrency: text("native_currency").notNull(),
+  convertedValue: real("converted_value"),
+  displayCurrency: text("display_currency").notNull(),
+  valuationSource: text("valuation_source").notNull(),
+  asOf: text("as_of"),
+  recordedAt: text("recorded_at"),
+  freshnessStatus: text("freshness_status").notNull(),
+}, (table) => [
+  index("total_asset_snapshot_items_snapshot_idx").on(table.snapshotId, table.accountId),
 ]);
 
 export const snapshotPositions = sqliteTable("snapshot_positions", {
@@ -50,6 +140,8 @@ export const snapshotPositions = sqliteTable("snapshot_positions", {
   quantity: real("quantity").notNull(),
   costPrice: real("cost_price"),
   price: real("price").notNull(),
+  instrumentType: text("instrument_type").notNull().default("equity"),
+  contractMultiplier: integer("contract_multiplier").notNull().default(1),
   marketValue: real("market_value").notNull(),
   weight: real("weight").notNull(),
   currency: text("currency").notNull(),
@@ -373,6 +465,8 @@ export const executions = sqliteTable("executions", {
   executedAt: text("executed_at").notNull(),
   price: real("price").notNull(),
   quantity: real("quantity").notNull(),
+  instrumentType: text("instrument_type").notNull().default("equity"),
+  contractMultiplier: integer("contract_multiplier").notNull().default(1),
   fees: real("fees").notNull(),
   quoteCurrency: text("quote_currency"),
   settlementCurrency: text("settlement_currency"),
@@ -428,6 +522,65 @@ export const caseReviews = sqliteTable("case_reviews", {
 }, (table) => [
   index("case_reviews_case_idx").on(table.caseId, table.reviewedAt),
   index("case_reviews_decision_idx").on(table.decisionId),
+]);
+
+export const investmentDisciplines = sqliteTable("investment_disciplines", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  lineageRootId: text("lineage_root_id").notNull(),
+  name: text("name").notNull(),
+  category: text("category").notNull(),
+  normalizedRule: text("normalized_rule").notNull(),
+  rationale: text("rationale").notNull(),
+  applicabilityJson: text("applicability_json").notNull(),
+  triggerConditions: text("trigger_conditions").notNull(),
+  prohibitedActions: text("prohibited_actions").notNull(),
+  exceptions: text("exceptions").notNull(),
+  status: text("status").notNull().default("draft"),
+  confidence: real("confidence").notNull().default(0.5),
+  version: integer("version").notNull().default(1),
+  supersedesId: text("supersedes_id"),
+  validationCount: integer("validation_count").notNull().default(0),
+  lastValidatedAt: text("last_validated_at"),
+  activatedAt: text("activated_at"),
+  deprecatedAt: text("deprecated_at"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("investment_disciplines_lineage_version_idx").on(table.userId, table.lineageRootId, table.version),
+  index("investment_disciplines_user_status_idx").on(table.userId, table.status, table.updatedAt),
+  index("investment_disciplines_supersedes_idx").on(table.supersedesId),
+]);
+
+export const disciplineEvidence = sqliteTable("discipline_evidence", {
+  id: text("id").primaryKey(),
+  disciplineId: text("discipline_id").notNull().references(() => investmentDisciplines.id),
+  evidenceType: text("evidence_type").notNull(),
+  evidenceId: text("evidence_id").notNull(),
+  relation: text("relation").notNull().default("source"),
+  note: text("note").notNull().default(""),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("discipline_evidence_unique_idx").on(table.disciplineId, table.evidenceType, table.evidenceId, table.relation),
+  index("discipline_evidence_discipline_idx").on(table.disciplineId, table.createdAt),
+  index("discipline_evidence_source_idx").on(table.evidenceType, table.evidenceId),
+]);
+
+export const disciplineAssessments = sqliteTable("discipline_assessments", {
+  id: text("id").primaryKey(),
+  disciplineId: text("discipline_id").notNull().references(() => investmentDisciplines.id),
+  caseId: text("case_id").references(() => investmentCases.id),
+  decisionId: text("decision_id").references(() => decisions.id),
+  reviewId: text("review_id").references(() => caseReviews.id),
+  outcome: text("outcome").notNull(),
+  assessmentSource: text("assessment_source").notNull().default("human_confirmed"),
+  note: text("note").notNull().default(""),
+  assessedAt: text("assessed_at").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("discipline_assessments_discipline_idx").on(table.disciplineId, table.assessedAt),
+  index("discipline_assessments_decision_idx").on(table.decisionId),
+  index("discipline_assessments_review_idx").on(table.reviewId),
 ]);
 
 export const corrections = sqliteTable("corrections", {

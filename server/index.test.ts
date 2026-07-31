@@ -121,6 +121,33 @@ describe("Investrace API", () => {
     expect((await app.inject({method:"GET",url:"/api/portfolio/history"})).json().items).toHaveLength(1);
   });
 
+  it("refreshes 2400.HK before returning Agent context and exposes quote provenance",async()=>{
+    const refreshedAt=new Date("2026-07-27T06:15:00.000Z");
+    const marketData={...createDisabledMarketDataProvider(),quote:async(symbol:string)=>({symbol,status:"available" as const,price:44.96,priceMode:"realtime" as const,source:"longport",asOf:"2026-07-27T06:13:37.000Z",ingestedAt:"2026-07-27T06:14:58.000Z"})};
+    const app=await buildApp({databasePath:":memory:",agentApiToken:"test-agent-token",marketDataProvider:marketData,agentQuoteNow:()=>refreshedAt});apps.push(app);
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"HKD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:0,cashCurrency:"HKD",positions:[{symbol:"2400.HK",name:"心动公司",quantity:100,price:44,currency:"HKD"}]}]}});
+    const response=await app.inject({method:"GET",url:"/api/agent/v1/context",headers:agentHeaders});
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      portfolio:{quotes_updated_at:"2026-07-27T06:15:00.000Z",positions:[{symbol:"2400.HK",price:44.96,market_value:4496}]},
+      quoteFreshness:{status:"fresh",code:null,refreshedAt:"2026-07-27T06:15:00.000Z",items:[{symbol:"2400.HK",status:"fresh",source:"longport",asOf:"2026-07-27T06:13:37.000Z",ingestedAt:"2026-07-27T06:14:58.000Z",priceMode:"realtime",error:null}]},
+    });
+  });
+
+  it.each([
+    {name:"unavailable",quote:{symbol:"2400.HK",status:"error" as const,priceMode:"unavailable" as const,error:"provider offline"},expectedStatus:"unavailable",expectedError:"provider offline"},
+    {name:"stale",quote:{symbol:"2400.HK",status:"available" as const,price:44.8,priceMode:"cached" as const,source:"longport",asOf:"2026-07-27T05:00:00.000Z",ingestedAt:"2026-07-27T05:00:00.000Z"},expectedStatus:"stale",expectedError:"超过 300 秒"},
+  ])("marks an Agent context quote as $name instead of silently presenting it as current",async({quote,expectedStatus,expectedError})=>{
+    const marketData={...createDisabledMarketDataProvider(),quote:async()=>quote};
+    const app=await buildApp({databasePath:":memory:",agentApiToken:"test-agent-token",marketDataProvider:marketData,agentQuoteNow:()=>new Date("2026-07-27T06:15:00.000Z")});apps.push(app);
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"HKD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:0,cashCurrency:"HKD",positions:[{symbol:"2400.HK",name:"心动公司",quantity:100,price:44,currency:"HKD"}]}]}});
+    const before=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().portfolio.quotes_updated_at;
+    const context=(await app.inject({method:"GET",url:"/api/agent/v1/context",headers:agentHeaders})).json();
+    expect(context.portfolio.positions[0]).toMatchObject({symbol:"2400.HK",price:44,market_value:4400});
+    expect(context.portfolio.quotes_updated_at).toBe(before);
+    expect(context.quoteFreshness).toMatchObject({status:"unavailable",code:"agent_context_quotes_unavailable",refreshedAt:null,items:[{symbol:"2400.HK",status:expectedStatus,error:expect.stringContaining(expectedError)}]});
+  });
+
   it("exposes disabled market capabilities while keeping saved portfolio search available",async()=>{
     const app=await buildApp({databasePath:":memory:",marketDataProvider:createDisabledMarketDataProvider()});apps.push(app);
     expect((await app.inject({method:"GET",url:"/api/market/capabilities"})).json()).toMatchObject({mode:"disabled",capabilities:{quotes:false,fx:false,history:false}});
@@ -140,6 +167,231 @@ describe("Investrace API", () => {
     const context = await protectedApp.inject({ method: "GET", url: "/api/agent/v1/context", headers: agentHeaders });
     expect(context.statusCode).toBe(200);
     expect(context.json()).toMatchObject({ apiVersion: "v1", ownerMode: "local-single-user", agent: { clientId: "vitest-agent" } });
+  });
+
+  it("manages a versioned discipline from fixture creation through decision and review validation", async () => {
+    const app = await agentTestApp();
+    await createPortfolio(app);
+    const committed = await app.inject({
+      method: "POST",
+      url: "/api/agent/v1/decisions",
+      headers: agentHeaders,
+      payload: {
+        mode: "finalized",
+        idempotencyKey: "discipline-fixture-decision",
+        confirmation: { finalize: true, notification: false },
+        decision: completeDecision,
+      },
+    });
+    expect(committed.statusCode).toBe(201);
+    const decisionId = committed.json().id as string;
+    const initialContext = (await app.inject({ method: "GET", url: "/api/agent/v1/context", headers: agentHeaders })).json();
+    const caseId = initialContext.recentDecisions.find((item: {id:string}) => item.id === decisionId).case_id as string;
+    const reviewed = await app.inject({
+      method: "POST",
+      url: `/api/investment-cases/${caseId}/reviews`,
+      payload: {
+        reviewType: "event",
+        reviewedAt: "2026-07-31",
+        thesisStatus: "unchanged",
+        outcome: "测试夹具：隔夜利好高开后未追涨",
+        lessons: "测试夹具，不写入用户真实纪律。",
+        nextAction: "observe",
+        judgmentScore: 4,
+        executionScore: 4,
+        resultScore: 3,
+        luckScore: 3,
+        nextReviewAt: "2026-08-31",
+        decisionId,
+      },
+    });
+    expect(reviewed.statusCode).toBe(201);
+    const reviewId = reviewed.json().id as string;
+    const discipline = {
+      name: "测试夹具：隔夜利好后的期权入场纪律",
+      category: "options",
+      normalizedRule: "隔夜确定性利好已广泛知晓且次日高开时，不得仅凭方向在开盘初段追入裸多期权。",
+      rationale: "高开往往已完成第一轮定价，裸多期权还承担隐含波动率和买卖价差风险。",
+      applicability: {
+        scenarios: ["overnight-known-catalyst", "gap-up-open"],
+        instrumentTypes: ["option"],
+        symbols: [],
+        caseTypes: ["event"],
+      },
+      triggerConditions: "前一日或隔夜利好已被市场广泛知晓，且次日明显高开。",
+      prohibitedActions: "未确认剩余涨幅、隐含波动率和价差正赔率前，在开盘初段买入裸多期权。",
+      exceptions: "仅在剩余涨幅、隐含波动率和价差均经明确评估且具正赔率时例外。",
+      confidence: 0.8,
+    };
+
+    expect((await app.inject({
+      method: "POST",
+      url: "/api/agent/v1/disciplines/validate",
+      headers: agentHeaders,
+      payload: discipline,
+    })).json()).toMatchObject({ valid: true, automaticActivation: false });
+    expect((await app.inject({
+      method: "POST",
+      url: "/api/agent/v1/disciplines",
+      headers: agentHeaders,
+      payload: { idempotencyKey: "discipline-missing-confirmation", discipline },
+    })).statusCode).toBe(400);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/agent/v1/disciplines",
+      headers: agentHeaders,
+      payload: {
+        idempotencyKey: "discipline-fixture-create",
+        confirmation: { saveDiscipline: true },
+        discipline,
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ status: "draft", version: 1, replayed: false });
+    const disciplineId = created.json().id as string;
+    const replayed = await app.inject({
+      method: "POST",
+      url: "/api/agent/v1/disciplines",
+      headers: agentHeaders,
+      payload: {
+        idempotencyKey: "discipline-fixture-create",
+        confirmation: { saveDiscipline: true },
+        discipline,
+      },
+    });
+    expect(replayed.json()).toMatchObject({ id: disciplineId, replayed: true });
+
+    const activationPayload = {
+      idempotencyKey: "discipline-fixture-activate",
+      confirmation: { activate: true },
+      action: "activate",
+      reason: "测试夹具确认启用",
+    };
+    expect((await app.inject({
+      method: "POST",
+      url: `/api/agent/v1/disciplines/${disciplineId}/transition`,
+      headers: agentHeaders,
+      payload: activationPayload,
+    })).json()).toMatchObject({ id: disciplineId, status: "active" });
+    expect((await app.inject({
+      method: "POST",
+      url: `/api/agent/v1/disciplines/${disciplineId}/transition`,
+      headers: agentHeaders,
+      payload: activationPayload,
+    })).json()).toMatchObject({ id: disciplineId, status: "active", replayed: true });
+    expect((await app.inject({
+      method: "POST",
+      url: `/api/agent/v1/disciplines/${disciplineId}/evidence`,
+      headers: agentHeaders,
+      payload: {
+        idempotencyKey: "discipline-fixture-evidence",
+        confirmation: { linkEvidence: true },
+        evidence: { evidenceType: "case", evidenceId: caseId, relation: "source", note: "测试夹具来源案例" },
+      },
+    })).statusCode).toBe(201);
+    expect((await app.inject({
+      method: "POST",
+      url: `/api/agent/v1/disciplines/${disciplineId}/assessments`,
+      headers: agentHeaders,
+      payload: {
+        idempotencyKey: "discipline-fixture-decision-check",
+        confirmation: { assessment: true },
+        assessment: {
+          caseId,
+          decisionId,
+          outcome: "compliant",
+          note: "测试夹具：决策阶段先检查剩余涨幅、隐含波动率和价差。",
+          assessedAt: "2026-07-31T09:35:00+08:00",
+        },
+      },
+    })).json()).toMatchObject({ outcome: "compliant", assessmentSource: "human_confirmed", validationCount: 1 });
+    expect((await app.inject({
+      method: "POST",
+      url: `/api/agent/v1/disciplines/${disciplineId}/assessments`,
+      headers: agentHeaders,
+      payload: {
+        idempotencyKey: "discipline-fixture-review-check",
+        confirmation: { assessment: true },
+        assessment: {
+          caseId,
+          reviewId,
+          outcome: "compliant",
+          note: "测试夹具：复盘确认未在开盘初段仅凭方向追入。",
+          assessedAt: "2026-07-31T16:00:00+08:00",
+        },
+      },
+    })).json()).toMatchObject({ validationCount: 2, lastValidatedAt: "2026-07-31T16:00:00+08:00" });
+
+    const context = (await app.inject({ method: "GET", url: "/api/agent/v1/context", headers: agentHeaders })).json();
+    expect(context.disciplines).toMatchObject({
+      totalActive: 1,
+      truncated: false,
+      items: [{
+        id: disciplineId,
+        category: "options",
+        version: 1,
+        validationCount: 2,
+      }],
+    });
+    expect(context.disciplines.items[0]).not.toHaveProperty("rationale");
+    const filtered = (await app.inject({
+      method: "GET",
+      url: "/api/agent/v1/disciplines?status=active&instrumentType=option&scenario=gap-up-open",
+      headers: agentHeaders,
+    })).json();
+    expect(filtered).toMatchObject({ total: 1, items: [{ id: disciplineId }] });
+    const detail = (await app.inject({
+      method: "GET",
+      url: `/api/agent/v1/disciplines/${disciplineId}`,
+      headers: agentHeaders,
+    })).json();
+    expect(detail).toMatchObject({
+      evidence: [{ evidenceType: "case", evidenceId: caseId }],
+      assessments: expect.arrayContaining([
+        expect.objectContaining({ decisionId, outcome: "compliant" }),
+        expect.objectContaining({ reviewId, outcome: "compliant" }),
+      ]),
+    });
+    const versioned = await app.inject({
+      method: "PUT",
+      url: `/api/agent/v1/disciplines/${disciplineId}`,
+      headers: agentHeaders,
+      payload: {
+        idempotencyKey: "discipline-fixture-version",
+        confirmation: { saveDiscipline: true },
+        discipline: { ...discipline, name: `${discipline.name} v2`, confidence: 0.85 },
+      },
+    });
+    expect(versioned.json()).toMatchObject({ version: 2, status: "draft", supersedesId: disciplineId });
+    const versionId = versioned.json().id as string;
+    const beforeVersionActivation = (await app.inject({ method: "GET", url: "/api/agent/v1/context", headers: agentHeaders })).json();
+    expect(beforeVersionActivation.disciplines.items).toEqual([expect.objectContaining({ id: disciplineId, version: 1 })]);
+    expect((await app.inject({
+      method: "POST",
+      url: `/api/agent/v1/disciplines/${versionId}/transition`,
+      headers: agentHeaders,
+      payload: {
+        idempotencyKey: "discipline-fixture-version-activate",
+        confirmation: { activate: true },
+        action: "activate",
+        reason: "测试夹具确认替代版本",
+      },
+    })).json()).toMatchObject({ id: versionId, status: "active" });
+    const oldVersion = (await app.inject({
+      method: "GET",
+      url: `/api/agent/v1/disciplines/${disciplineId}`,
+      headers: agentHeaders,
+    })).json();
+    expect(oldVersion.discipline).toMatchObject({ status: "superseded", supersededBy: versionId });
+    const afterVersionActivation = (await app.inject({ method: "GET", url: "/api/agent/v1/context", headers: agentHeaders })).json();
+    expect(afterVersionActivation.disciplines.items).toEqual([expect.objectContaining({ id: versionId, version: 2 })]);
+    const exported = (await app.inject({ method: "GET", url: "/api/export" })).json();
+    expect(exported.agentApiRequests.map((item: {operation:string}) => item.operation)).toEqual(expect.arrayContaining([
+      "discipline.create",
+      "discipline.activate",
+      "discipline.evidence.link",
+      "discipline.assessment.create",
+    ]));
   });
 
   it("configures SMTP locally without returning the password and blocks direct remote writes",async()=>{
@@ -301,6 +553,43 @@ describe("Investrace API", () => {
     const conflict=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload:{...payload,execution:{...execution,quantity:3}}});expect(conflict.statusCode).toBe(409);expect(conflict.json()).toMatchObject({code:"idempotency_conflict"});
   });
 
+  it("uses option contract units through a complete round trip and leaves the expected net cash delta",async()=>{
+    const app=await agentTestApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"broker",name:"示例券商",cashValue:2000,cashCurrency:"CNY",positions:[]}]}});
+    const option={instrumentType:"option",contractMultiplier:10000,quantity:1,fees:5,accountKey:"broker"};
+    const bought=await app.inject({method:"POST",url:"/api/agent/v1/executions",headers:agentHeaders,payload:{idempotencyKey:"option-roundtrip-buy",confirmation:{execution:true},trade:{company:"示例ETF购12月9999",symbol:"159999C9912M009999",execution:{...option,side:"buy",executedAt:"2026-01-15T09:31:00+08:00",price:0.1}}}});
+    expect(bought.statusCode).toBe(201);expect(bought.json()).toMatchObject({execution:{instrumentType:"option",contractMultiplier:10000},portfolio:{accounts:[{cashValue:995,positions:[{quantity:1,instrumentType:"option",contractMultiplier:10000,costPrice:0.1005}]}]}});
+    const sold=await app.inject({method:"POST",url:"/api/agent/v1/executions",headers:agentHeaders,payload:{idempotencyKey:"option-roundtrip-sell",confirmation:{execution:true},trade:{company:"示例ETF购12月9999",symbol:"159999C9912M009999",execution:{...option,side:"sell",executedAt:"2026-01-15T10:01:00+08:00",price:0.098}}}});
+    expect(sold.statusCode).toBe(201);expect(sold.json()).toMatchObject({portfolio:{accounts:[{cashValue:1970,positions:[]}]}});
+    const bootstrap=(await app.inject({method:"GET",url:"/api/bootstrap"})).json();
+    expect(bootstrap.portfolio.cash_value).toBe(1970);expect(bootstrap.portfolio.positions).toEqual([]);
+  });
+
+  it("appends an idempotent audited correction and preserves the original execution",async()=>{
+    const app=await agentTestApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"broker",name:"示例券商",cashValue:2000,cashCurrency:"CNY",positions:[]}]}});
+    const recorded=await app.inject({method:"POST",url:"/api/agent/v1/executions",headers:agentHeaders,payload:{idempotencyKey:"option-wrong-unit-buy",confirmation:{execution:true},trade:{company:"测试期权",symbol:"159999C9912M009999",execution:{accountKey:"broker",side:"buy",executedAt:"2026-01-15T09:31:00+08:00",price:0.1,quantity:1,fees:5}}}});
+    const executionId=recorded.json().id;const decisionId=recorded.json().decisionId;const decisionLegId=recorded.json().decisionLegId;
+    const payload={idempotencyKey:"option-correction-10000",confirmation:{executionCorrection:true},reason:"券商合约乘数补录",correctedExecution:{decisionLegId,accountKey:"broker",side:"buy",executedAt:"2026-01-15T09:31:00+08:00",price:0.1,quantity:1,instrumentType:"option",contractMultiplier:10000,fees:5,note:""}};
+    const corrected=await app.inject({method:"POST",url:`/api/agent/v1/executions/${executionId}/corrections`,headers:agentHeaders,payload});
+    expect(corrected.statusCode,corrected.body).toBe(201);expect(corrected.json()).toMatchObject({executionId,decisionId,correctedExecution:{instrument_type:"option",contract_multiplier:10000},portfolio:{accounts:[{cashValue:995,positions:[{instrumentType:"option",contractMultiplier:10000}]}]},auditRequestId:expect.any(String),replayed:false});
+    const replay=await app.inject({method:"POST",url:`/api/agent/v1/executions/${executionId}/corrections`,headers:agentHeaders,payload});expect(replay.statusCode).toBe(200);expect(replay.json()).toMatchObject({id:corrected.json().id,replayed:true});
+    const conflict=await app.inject({method:"POST",url:`/api/agent/v1/executions/${executionId}/corrections`,headers:agentHeaders,payload:{...payload,reason:"不同请求"}});expect(conflict.statusCode).toBe(409);expect(conflict.json()).toMatchObject({code:"idempotency_conflict"});
+    const exported=(await app.inject({method:"GET",url:"/api/export"})).json();
+    expect(exported.executions.find((item:{id:string})=>item.id===executionId)).toMatchObject({instrumentType:"equity",contractMultiplier:1});
+    expect(exported.corrections).toEqual(expect.arrayContaining([expect.objectContaining({recordId:executionId})]));
+  });
+
+  it("requires option multiplier and rejects a trade whose side contradicts its decision leg",async()=>{
+    const app=await agentTestApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"broker",name:"券商",cashValue:1000,cashCurrency:"CNY",positions:[{symbol:"EXAMPLE",name:"示例",quantity:1,price:100,currency:"CNY"}]}]}});
+    const missing=await app.inject({method:"POST",url:"/api/agent/v1/executions",headers:agentHeaders,payload:{idempotencyKey:"option-missing-multiplier",confirmation:{execution:true},trade:{symbol:"OPT",execution:{accountKey:"broker",side:"buy",executedAt:"2026-07-31T09:30:00+08:00",price:1,quantity:1,instrumentType:"option",fees:0}}}});expect(missing.statusCode).toBe(400);
+    const sellDecision=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,action:"sell",targetWeight:0,nextReviewAt:null,planPriceMin:90,planPriceMax:105,planQuantity:1,symbol:"EXAMPLE"}});await app.inject({method:"POST",url:`/api/decisions/${sellDecision.json().id}/finalize`});
+    const legId=(await app.inject({method:"GET",url:`/api/decisions/${sellDecision.json().id}`})).json().legs[0].id;
+    const mismatch=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${sellDecision.json().id}/executions`,headers:agentHeaders,payload:{idempotencyKey:"decision-side-mismatch",confirmation:{execution:true},execution:{decisionLegId:legId,accountKey:"broker",side:"buy",executedAt:"2026-07-31T10:00:00+08:00",price:100,quantity:1,fees:0}}});
+    expect(mismatch.statusCode).toBe(409);expect(mismatch.json()).toMatchObject({code:"decision_leg_side_mismatch"});
+  });
+
   it("records a trade before its decision rationale and keeps the later rationale audit-labeled",async()=>{
     const app=await agentTestApp();
     await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"primary",name:"主账户",cashValue:1000,cashCurrency:"USD",positions:[]}]}});
@@ -342,7 +631,7 @@ describe("Investrace API", () => {
 
   it("records an HKD-quoted Stock Connect buy with explicit CNY settlement",async()=>{
     const app=await agentTestApp();
-    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"stock-connect",name:"财信证券（港股通）",cashValue:10000,cashCurrency:"CNY",positions:[]}]}});
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"stock-connect",name:"示例券商（港股通）",cashValue:10000,cashCurrency:"CNY",positions:[]}]}});
     const created=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,symbol:"2400.HK",company:"XD Inc.",planQuantity:200}});const decisionId=created.json().id;await app.inject({method:"POST",url:`/api/decisions/${decisionId}/finalize`});
     const base={accountKey:"stock-connect",side:"buy",executedAt:"2026-07-20T14:37:00+08:00",price:43.86,quantity:200,fees:0,quoteCurrency:"HKD",settlementCurrency:"CNY",note:"港股通真实成交"};
     const missing=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload:{idempotencyKey:"stock-connect-missing",confirmation:{execution:true},execution:base}});
@@ -358,12 +647,12 @@ describe("Investrace API", () => {
 
   it("maps raw Stock Connect contract-note principal and net cash fields without caller arithmetic",async()=>{
     const app=await agentTestApp();
-    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"connect",name:"财信证券",cashValue:20000,cashCurrency:"CNY",positions:[]}]}});
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"connect",name:"示例券商",cashValue:20000,cashCurrency:"CNY",positions:[]}]}});
     const created=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,symbol:"2400.HK",company:"心动公司",planQuantity:200}});const decisionId=created.json().id;await app.inject({method:"POST",url:`/api/decisions/${decisionId}/finalize`});
-    const payload={idempotencyKey:"contract-note-principal",confirmation:{execution:true},execution:{accountKey:"connect",side:"buy",executedAt:"2026-07-20T14:37:00+08:00",price:43.86,quantity:200,fees:12.34,feesCurrency:"CNY",stockConnect:true,contractNote:{broker:"财信证券",channel:"stock_connect",settlementPrincipal:{fieldName:"人民币结算金额",amount:8040.12,currency:"CNY"},rawFields:{合同编号:"CX-001"}},note:"原始交割单"}};
+    const payload={idempotencyKey:"contract-note-principal",confirmation:{execution:true},execution:{accountKey:"connect",side:"buy",executedAt:"2026-07-20T14:37:00+08:00",price:43.86,quantity:200,fees:12.34,feesCurrency:"CNY",stockConnect:true,contractNote:{broker:"示例券商",channel:"stock_connect",settlementPrincipal:{fieldName:"人民币结算金额",amount:8040.12,currency:"CNY"},rawFields:{合同编号:"EX-001"}},note:"原始交割单"}};
     const result=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload});
     expect(result.statusCode).toBe(201);expect(result.json()).toMatchObject({execution:{price:43.86,quantity:200,settlementAmount:8040.12,settlementSource:"broker_contract_note_principal",settlementRateType:"exact_principal",settlementStatus:"final",settlementAuditJson:expect.any(String)},portfolio:{accounts:[{cashValue:11947.54,positions:[{symbol:"2400.HK",currency:"HKD"}]}]}});
-    const detail=(await app.inject({method:"GET",url:`/api/decisions/${decisionId}`})).json();expect(detail.executions[0]).toMatchObject({settlement_source:"broker_contract_note_principal",settlement_audit:{broker:"财信证券",contractNote:{rawFields:{合同编号:"CX-001"}}}});
+    const detail=(await app.inject({method:"GET",url:`/api/decisions/${decisionId}`})).json();expect(detail.executions[0]).toMatchObject({settlement_source:"broker_contract_note_principal",settlement_audit:{broker:"示例券商",contractNote:{rawFields:{合同编号:"EX-001"}}}});
     const replay=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload});expect(replay.statusCode).toBe(200);expect(replay.json()).toMatchObject({id:result.json().id,replayed:true});
   });
 
@@ -372,14 +661,14 @@ describe("Investrace API", () => {
     const app=await buildApp({databasePath:":memory:",agentApiToken:"test-agent-token",marketFxNow:()=>now,marketFxFetcher:async()=>({ratesPerUsd:{USD:1,CNY:7.116291,HKD:7.8},asOf:"2026-07-20T14:30:00+08:00",source:"existing-market-fx",cached:false})});apps.push(app);
     await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"connect",name:"港股通",cashValue:10000,cashCurrency:"CNY",positions:[]}]}});
     const created=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,symbol:"2400.HK",company:"心动公司",planQuantity:3}});const decisionId=created.json().id;await app.inject({method:"POST",url:`/api/decisions/${decisionId}/finalize`});
-    const automatic={idempotencyKey:"contract-note-market-estimate",confirmation:{execution:true},execution:{accountKey:"connect",side:"buy",executedAt:"2026-07-20T14:37:00+08:00",price:43.86,quantity:3,fees:0,stockConnect:true,contractNote:{broker:"财信证券",channel:"stock_connect",rawFields:{成交编号:"A-1"}},note:"市场汇率估算"}};
+    const automatic={idempotencyKey:"contract-note-market-estimate",confirmation:{execution:true},execution:{accountKey:"connect",side:"buy",executedAt:"2026-07-20T14:37:00+08:00",price:43.86,quantity:3,fees:0,stockConnect:true,contractNote:{broker:"示例券商",channel:"stock_connect",rawFields:{成交编号:"A-1"}},note:"市场汇率估算"}};
     const result=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload:automatic});
     expect(result.statusCode).toBe(201);expect(result.json()).toMatchObject({execution:{settlementAmount:120.05,settlementFxRate:0.912345,settlementSource:"estimated_market_fx",settlementAsOf:"2026-07-20T14:30:00+08:00",settlementRateType:"market_hkd_cny",settlementStatus:"estimated"},portfolio:{accounts:[{cashValue:9879.95,positions:[{symbol:"2400.HK",price:43.86,currency:"HKD"}]}]}});
     const detail=(await app.inject({method:"GET",url:`/api/decisions/${decisionId}`})).json();expect(detail.executions[0]).toMatchObject({settlement_source:"estimated_market_fx",settlement_status:"estimated",settlement_audit:{contractNote:{rawFields:{__resolvedRateProvider:"existing-market-fx",__resolvedRateFetchedAt:now.toISOString()}}}});
     const replay=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload:automatic});expect(replay.statusCode).toBe(200);expect(replay.json()).toMatchObject({id:result.json().id,replayed:true});
 
     const second=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,symbol:"0700.HK",company:"腾讯",planQuantity:1}});await app.inject({method:"POST",url:`/api/decisions/${second.json().id}/finalize`});
-    const broker=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${second.json().id}/executions`,headers:agentHeaders,payload:{idempotencyKey:"contract-note-broker-rate",confirmation:{execution:true},execution:{accountKey:"connect",side:"buy",executedAt:"2026-07-20T15:00:00+08:00",price:100,quantity:1,fees:0,stockConnect:true,contractNote:{broker:"财信证券",channel:"stock_connect",brokerSettlementRate:{fieldName:"结算汇率",rate:0.91,quoteCurrency:"HKD",settlementCurrency:"CNY"},rawFields:{}},note:""}}});
+    const broker=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${second.json().id}/executions`,headers:agentHeaders,payload:{idempotencyKey:"contract-note-broker-rate",confirmation:{execution:true},execution:{accountKey:"connect",side:"buy",executedAt:"2026-07-20T15:00:00+08:00",price:100,quantity:1,fees:0,stockConnect:true,contractNote:{broker:"示例券商",channel:"stock_connect",brokerSettlementRate:{fieldName:"结算汇率",rate:0.91,quoteCurrency:"HKD",settlementCurrency:"CNY"},rawFields:{}},note:""}}});
     expect(broker.statusCode).toBe(201);expect(broker.json().execution).toMatchObject({settlementAmount:91,settlementFxRate:0.91,settlementSource:"broker_contract_note_rate",settlementRateType:"broker_settlement_rate",settlementStatus:"final"});
   });
 
@@ -387,7 +676,7 @@ describe("Investrace API", () => {
     const app=await buildApp({databasePath:":memory:",agentApiToken:"test-agent-token",marketFxNow:()=>new Date("2026-07-20T15:00:00+08:00"),marketFxFetcher:fetcher});apps.push(app);
     await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"connect",name:"港股通",cashValue:10000,cashCurrency:"CNY",positions:[]}]}});
     const created=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,symbol:"2400.HK",company:"心动公司",planQuantity:200}});await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/finalize`});
-    const result=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${created.json().id}/executions`,headers:agentHeaders,payload:{idempotencyKey:"contract-note-no-rate",confirmation:{execution:true},execution:{accountKey:"connect",side:"buy",executedAt:"2020-01-02T14:37:00+08:00",price:43.86,quantity:200,fees:0,stockConnect:true,contractNote:{broker:"财信证券",channel:"stock_connect",rawFields:{}},note:""}}});
+    const result=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${created.json().id}/executions`,headers:agentHeaders,payload:{idempotencyKey:"contract-note-no-rate",confirmation:{execution:true},execution:{accountKey:"connect",side:"buy",executedAt:"2020-01-02T14:37:00+08:00",price:43.86,quantity:200,fees:0,stockConnect:true,contractNote:{broker:"示例券商",channel:"stock_connect",rawFields:{}},note:""}}});
     expect(result.statusCode).toBe(409);expect(result.json()).toMatchObject({code:"portfolio_execution_conflict"});expect(result.json().error).toContain(expected);
   });
 
@@ -399,7 +688,7 @@ describe("Investrace API", () => {
   });
 
   it("records an immutable idempotent CNY cash deposit without changing positions or other accounts",async()=>{
-    const app=await agentTestApp();await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"legacy",name:"财信证券",cashValue:1000,cashCurrency:"CNY",positions:[{symbol:"0700.HK",name:"腾讯",quantity:2,costPrice:400,price:478,currency:"HKD"}]},{accountKey:"other",name:"其他券商",cashValue:500,cashCurrency:"CNY",positions:[{symbol:"600000.SH",name:"浦发",quantity:10,costPrice:10,price:11,currency:"CNY"}]}]}});
+    const app=await agentTestApp();await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"legacy",name:"示例券商",cashValue:1000,cashCurrency:"CNY",positions:[{symbol:"0700.HK",name:"腾讯",quantity:2,costPrice:400,price:478,currency:"HKD"}]},{accountKey:"other",name:"其他券商",cashValue:500,cashCurrency:"CNY",positions:[{symbol:"600000.SH",name:"浦发",quantity:10,costPrice:10,price:11,currency:"CNY"}]}]}});
     const deposit={accountKey:"legacy",occurredAt:"2026-07-20T15:30:00+08:00",amount:50000,currency:"CNY",note:"银行转入",reference:"BANK-001"};
     const missing=await app.inject({method:"POST",url:"/api/agent/v1/cash-ledger/deposits",headers:agentHeaders,payload:{idempotencyKey:"deposit-missing-confirm",confirmation:{cashDeposit:false},deposit}});expect(missing.statusCode).toBe(400);
     const invalid=await app.inject({method:"POST",url:"/api/agent/v1/cash-ledger/deposits",headers:agentHeaders,payload:{idempotencyKey:"deposit-invalid-amount",confirmation:{cashDeposit:true},deposit:{...deposit,amount:0}}});expect(invalid.statusCode).toBe(400);
@@ -669,6 +958,7 @@ describe("Investrace API", () => {
   it("merges active cases without rewriting records and supports case-level reviews",async()=>{
     const app=await testApp();await createPortfolio(app);
     const dram=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,company:"Roundhill Memory ETF",symbol:"DRAM",action:"sell",targetWeight:0}});const dramId=dram.json().id;await app.inject({method:"POST",url:`/api/decisions/${dramId}/finalize`});
+    await new Promise(resolve=>setTimeout(resolve,2));
     const mu=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,company:"Micron Technology",symbol:"MU",action:"buy"}});const muId=mu.json().id;await app.inject({method:"POST",url:`/api/decisions/${muId}/finalize`});
     const dramCaseId=(await app.inject({method:"GET",url:`/api/decisions/${dramId}`})).json().case_id;const muCaseId=(await app.inject({method:"GET",url:`/api/decisions/${muId}`})).json().case_id;
     const reviewPayload={reviewType:"event",reviewedAt:"2026-07-22",thesisStatus:"unchanged",outcome:"换仓执行需要统一复盘",lessons:"按案例管理",nextAction:"observe",nextReviewAt:"2026-08-22",judgmentScore:4,executionScore:3,resultScore:3,luckScore:2,decisionId:muId};
@@ -913,5 +1203,128 @@ describe("Investrace API", () => {
     const created=await app.inject({method:"POST",url:"/api/agent/v1/notifications",headers,payload});expect(created.statusCode).toBe(201);expect(created.json()).toMatchObject({decisionId:decision.json().id,created:true,status:"active",scheduledAt:"2099-07-17T00:00:00.000Z",timeZone:"Asia/Shanghai",ruleType:"scheduled_once",replayed:false});
     const replayed=await app.inject({method:"POST",url:"/api/agent/v1/notifications",headers,payload});expect(replayed.statusCode).toBe(200);expect(replayed.json()).toMatchObject({id:created.json().id,replayed:true});
     expect((await app.inject({method:"GET",url:"/api/notifications"})).json().items).toHaveLength(1);
+  });
+
+  it("migrates brokerage accounts to stable asset identities and preserves snapshot links",async()=>{
+    const app=await testApp();
+    const saved=await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[
+      {accountKey:"broker-a",name:"券商 A",cashValue:1000,cashCurrency:"CNY",positions:[{symbol:"600000.SH",name:"浦发银行",quantity:10,price:10,currency:"CNY"}]},
+      {accountKey:"broker-b",name:"券商 B",cashValue:200,cashCurrency:"CNY",positions:[]},
+    ]}});
+    expect(saved.statusCode).toBe(201);
+    const accounts=(await app.inject({method:"GET",url:"/api/asset-accounts"})).json().items;
+    expect(accounts).toEqual(expect.arrayContaining([
+      expect.objectContaining({accountKey:"broker-a",accountType:"brokerage",valuationMode:"market_mixed"}),
+      expect.objectContaining({accountKey:"broker-b",accountType:"brokerage",valuationMode:"market_mixed"}),
+    ]));
+    const exported=(await app.inject({method:"GET",url:"/api/export"})).json();
+    expect(exported.version).toBe(9);
+    expect(exported.assetAccounts).toHaveLength(2);
+    expect(exported.snapshotAccounts.every((item:{assetAccountId:string|null})=>Boolean(item.assetAccountId))).toBe(true);
+  });
+
+  it("manages manual accounts with append-only valuations, freshness and total-asset history",async()=>{
+    const app=await testApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"broker",name:"券商",cashValue:1000,cashCurrency:"CNY",positions:[]}]}});
+    const created=await app.inject({method:"POST",url:"/api/asset-accounts",payload:{accountType:"bank",institution:"招商银行",name:"工资卡",baseCurrency:"CNY",staleAfterDays:30}});
+    expect(created.statusCode).toBe(201);
+    const accountId=created.json().id;
+    const asset=await app.inject({method:"POST",url:`/api/asset-accounts/${accountId}/manual-assets`,payload:{name:"活期余额",assetType:"cash_balance",currency:"CNY",initialValue:5000,asOf:"2026-01-01T00:00:00.000Z"}});
+    expect(asset.statusCode).toBe(201);
+    let overview=(await app.inject({method:"GET",url:"/api/assets/overview?currency=CNY"})).json();
+    expect(overview).toMatchObject({status:"partial",total:6000,totalsByCurrency:{CNY:6000}});
+    expect(overview.issues).toContainEqual(expect.objectContaining({code:"manual_valuation_stale",assetId:asset.json().id}));
+    const payload={value:5200,currency:"CNY",asOf:new Date().toISOString(),note:"月末更新",idempotencyKey:"manual-value-2026-07"};
+    const updated=await app.inject({method:"POST",url:`/api/manual-assets/${asset.json().id}/valuations`,payload});
+    const replayed=await app.inject({method:"POST",url:`/api/manual-assets/${asset.json().id}/valuations`,payload});
+    expect(updated.statusCode).toBe(201);
+    expect(replayed.json()).toMatchObject({id:updated.json().id,replayed:true});
+    overview=(await app.inject({method:"GET",url:"/api/assets/overview?currency=CNY"})).json();
+    expect(overview).toMatchObject({status:"complete",total:6200});
+    const history=(await app.inject({method:"GET",url:"/api/assets/history"})).json().items;
+    expect(history.length).toBeGreaterThanOrEqual(2);
+    expect(history.at(-1)).toMatchObject({total:6200,source:"manual_valuation"});
+  });
+
+  it("creates brokerage accounts in the portfolio and updates one account with optimistic concurrency",async()=>{
+    const app=await testApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"existing",name:"已有券商",cashValue:100,cashCurrency:"CNY",positions:[]}]}});
+    const created=await app.inject({method:"POST",url:"/api/asset-accounts",payload:{accountType:"brokerage",institution:"新券商",name:"新券商",baseCurrency:"CNY",accountKey:"new-broker"}});
+    expect(created.statusCode).toBe(201);
+    let portfolio=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().portfolio;
+    expect(portfolio.accounts).toEqual(expect.arrayContaining([expect.objectContaining({account_key:"existing",cash_value:100}),expect.objectContaining({account_key:"new-broker",cash_value:0})]));
+    const updated=await app.inject({method:"PUT",url:`/api/portfolio/accounts/${created.json().id}`,payload:{expectedPortfolioVersion:portfolio.id,name:"新券商",cashValue:300,cashCurrency:"CNY",positions:[{symbol:"510300.SH",name:"沪深300ETF",quantity:10,price:4,currency:"CNY"}]}});
+    expect(updated.statusCode).toBe(200);
+    portfolio=updated.json();
+    expect(portfolio.accounts.find((item:{account_key:string})=>item.account_key==="new-broker")).toMatchObject({cash_value:300,positions:[{symbol:"510300.SH",market_value:40}]});
+    expect(portfolio.accounts.find((item:{account_key:string})=>item.account_key==="existing")).toMatchObject({cash_value:100});
+    const conflict=await app.inject({method:"PUT",url:`/api/portfolio/accounts/${created.json().id}`,payload:{expectedPortfolioVersion:"stale-version",name:"新券商",cashValue:0,cashCurrency:"CNY",positions:[]}});
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toMatchObject({code:"portfolio_version_conflict",latestPortfolioVersion:portfolio.id});
+  });
+
+  it("exposes total assets to Agents and requires confirmation for idempotent manual valuation writes",async()=>{
+    const app=await agentTestApp();
+    const account=(await app.inject({method:"POST",url:"/api/asset-accounts",payload:{accountType:"digital_wallet",institution:"支付宝",name:"余额宝",baseCurrency:"CNY"}})).json();
+    const asset=(await app.inject({method:"POST",url:`/api/asset-accounts/${account.id}/manual-assets`,payload:{name:"余额",assetType:"cash_balance",currency:"CNY",initialValue:800,asOf:new Date().toISOString()}})).json();
+    const context=await app.inject({method:"GET",url:"/api/agent/v1/assets/context?currency=CNY",headers:agentHeaders});
+    expect(context.statusCode).toBe(200);
+    expect(context.json()).toMatchObject({apiVersion:"v1",totalAssets:{status:"complete",total:800}});
+    const denied=await app.inject({method:"POST",url:`/api/agent/v1/manual-assets/${asset.id}/valuations`,headers:agentHeaders,payload:{value:900,currency:"CNY",asOf:new Date().toISOString(),idempotencyKey:"agent-asset-value-1",confirmation:{record:false}}});
+    expect(denied.statusCode).toBe(400);
+    const payload={value:900,currency:"CNY",asOf:new Date().toISOString(),idempotencyKey:"agent-asset-value-1",confirmation:{record:true}};
+    const written=await app.inject({method:"POST",url:`/api/agent/v1/manual-assets/${asset.id}/valuations`,headers:agentHeaders,payload});
+    const replayed=await app.inject({method:"POST",url:`/api/agent/v1/manual-assets/${asset.id}/valuations`,headers:agentHeaders,payload});
+    expect(written.statusCode).toBe(201);
+    expect(replayed.json()).toMatchObject({id:written.json().id,replayed:true});
+    expect((await app.inject({method:"GET",url:"/api/agent/v1/assets/context?currency=CNY",headers:agentHeaders})).json().totalAssets.total).toBe(900);
+  });
+
+  it("previews and commits a local CSV asset import only after confirmation",async()=>{
+    const app=await testApp();
+    const account=(await app.inject({method:"POST",url:"/api/asset-accounts",payload:{accountType:"bank",institution:"银行",name:"存款账户",baseCurrency:"CNY"}})).json();
+    const preview=await app.inject({method:"POST",url:"/api/assets/import/preview",payload:{accountId:account.id,text:"名称,金额,币种,日期,类型,备注\n活期,1200,CNY,2026-07-28,cash_balance,本机导入\n坏数据,abc,CNY,2026-07-28,cash_balance,"}});
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toMatchObject({localOnly:true,items:[{name:"活期",value:1200,currency:"CNY",assetType:"cash_balance"}]});
+    expect(preview.json().warnings).toHaveLength(1);
+    const denied=await app.inject({method:"POST",url:"/api/assets/import/commit",payload:{accountId:account.id,items:preview.json().items,idempotencyKey:"bank-import-20260728",confirmation:{import:false}}});
+    expect(denied.statusCode).toBe(400);
+    const payload={accountId:account.id,items:preview.json().items,idempotencyKey:"bank-import-20260728",confirmation:{import:true}};
+    const committed=await app.inject({method:"POST",url:"/api/assets/import/commit",payload});
+    const replayed=await app.inject({method:"POST",url:"/api/assets/import/commit",payload});
+    expect(committed.statusCode).toBe(201);
+    expect(committed.json()).toMatchObject({createdCount:1,replayed:false});
+    expect(replayed.statusCode).toBe(200);
+    expect(replayed.json()).toMatchObject({createdCount:0,replayed:true,itemIds:committed.json().itemIds});
+    expect((await app.inject({method:"GET",url:"/api/assets/overview?currency=CNY"})).json().total).toBe(1200);
+  });
+
+  it("converts total assets with auditable FX and reports missing FX without adding currencies directly",async()=>{
+    const fx={ratesPerUsd:{USD:1,CNY:7,HKD:7.8},asOf:"2026-07-28T00:00:00.000Z",source:"fixture-fx",cached:false};
+    const app=await buildApp({databasePath:":memory:",marketFxFetcher:async()=>fx,marketFxNow:()=>new Date("2026-07-28T01:00:00.000Z")});apps.push(app);
+    const account=(await app.inject({method:"POST",url:"/api/asset-accounts",payload:{accountType:"wealth_management",institution:"银行",name:"美元理财",baseCurrency:"USD"}})).json();
+    await app.inject({method:"POST",url:`/api/asset-accounts/${account.id}/manual-assets`,payload:{name:"美元产品",assetType:"wealth_product",currency:"USD",initialValue:100,asOf:"2026-07-28T00:00:00.000Z"}});
+    const converted=(await app.inject({method:"GET",url:"/api/assets/overview?currency=CNY"})).json();
+    expect(converted).toMatchObject({status:"complete",total:700,fxFreshness:{ratesPerUsd:fx.ratesPerUsd,source:"fixture-fx",stale:false}});
+
+    const unavailable=await buildApp({databasePath:":memory:",marketFxFetcher:async()=>{throw new Error("FX offline");}});apps.push(unavailable);
+    const missingAccount=(await unavailable.inject({method:"POST",url:"/api/asset-accounts",payload:{accountType:"bank",institution:"银行",name:"美元账户",baseCurrency:"USD"}})).json();
+    await unavailable.inject({method:"POST",url:`/api/asset-accounts/${missingAccount.id}/manual-assets`,payload:{name:"余额",assetType:"cash_balance",currency:"USD",initialValue:100,asOf:new Date().toISOString()}});
+    const missing=(await unavailable.inject({method:"GET",url:"/api/assets/overview?currency=CNY"})).json();
+    expect(missing).toMatchObject({status:"unavailable",total:null,fxFreshness:null});
+    expect(missing.issues).toContainEqual(expect.objectContaining({code:"fx_unavailable",accountId:missingAccount.id}));
+  });
+
+  it("archives manual accounts from current totals without rewriting prior total-asset snapshots",async()=>{
+    const app=await testApp();
+    const account=(await app.inject({method:"POST",url:"/api/asset-accounts",payload:{accountType:"digital_wallet",institution:"微信",name:"零钱",baseCurrency:"CNY"}})).json();
+    await app.inject({method:"POST",url:`/api/asset-accounts/${account.id}/manual-assets`,payload:{name:"零钱余额",assetType:"cash_balance",currency:"CNY",initialValue:300,asOf:new Date().toISOString()}});
+    const before=(await app.inject({method:"GET",url:"/api/assets/history"})).json().items;
+    expect(before.at(-1).total).toBe(300);
+    expect((await app.inject({method:"POST",url:`/api/asset-accounts/${account.id}/archive`})).statusCode).toBe(200);
+    expect((await app.inject({method:"GET",url:"/api/assets/overview?currency=CNY"})).json().accounts).toEqual([]);
+    const after=(await app.inject({method:"GET",url:"/api/assets/history"})).json().items;
+    expect(after.some((item:{total:number|null})=>item.total===300)).toBe(true);
+    expect(after.at(-1)).toMatchObject({source:"asset_account_archive",total:null});
   });
 });

@@ -3,7 +3,8 @@
     {
       "name": "investrace_context",
       "title": "Get Investrace context",
-      "description": "Read the authenticated portfolio, active and closed cases, reviews, recent decisions, notification capability, and machine-readable quoteFreshness. Returns an error when saved position quotes are not fresh or not_applicable.",
+      "description": "Read the authenticated portfolio, active and closed cases, reviews, recent decisions, compact active-discipline summaries, notification capability, and machine-readable quoteFreshness. Returns an error when saved position quotes are not fresh or not_applicable.",
+      "_meta": { "investrace/quoteFreshness": "reports_and_enforces_context" },
       "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
       "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false }
     },
@@ -15,9 +16,101 @@
       "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false }
     },
     {
+      "name": "investrace_disciplines",
+      "title": "Query investment disciplines",
+      "description": "Read and filter versioned investment disciplines by status, category, scenario, instrument type, or symbol. Long rationale text is returned only by this explicit query, not injected wholesale into every context.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "enum": ["draft", "active", "deprecated", "superseded"] },
+          "category": { "type": "string" },
+          "scenario": { "type": "string" },
+          "instrumentType": { "type": "string", "enum": ["equity", "option", "fund", "bond", "cash", "crypto", "other"] },
+          "symbol": { "type": "string" }
+        },
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "investrace_validate_discipline",
+      "title": "Validate an investment discipline",
+      "description": "Validate and normalize a proposed discipline without saving or activating it. Automatic suggestions remain suggestions.",
+      "_meta": { "investrace/quoteFreshness": "not_required" },
+      "inputSchema": {
+        "type": "object",
+        "properties": { "discipline": { "type": "object", "additionalProperties": true } },
+        "required": ["discipline"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "investrace_save_discipline",
+      "title": "Create or version an investment discipline",
+      "description": "Create a draft discipline, or create a new draft version of an existing discipline. Requires an idempotency key and confirmation.saveDiscipline=true after confirming the exact rule text.",
+      "_meta": { "investrace/quoteFreshness": "not_required" },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "disciplineId": { "type": "string", "description": "Existing discipline ID when creating a new version; omit for a new lineage." },
+          "request": { "type": "object", "additionalProperties": true }
+        },
+        "required": ["request"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_transition_discipline",
+      "title": "Activate, deprecate, or supersede a discipline",
+      "description": "Change one discipline's lifecycle state without deleting history. Requires disciplineId, idempotencyKey, and the action-specific confirmation.activate, confirmation.deprecate, or confirmation.supersede field.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "disciplineId": { "type": "string" },
+          "request": { "type": "object", "additionalProperties": true }
+        },
+        "required": ["disciplineId", "request"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_link_discipline_evidence",
+      "title": "Link discipline source evidence",
+      "description": "Link an exact case, decision, or review as source/support/contradiction/validation evidence. Requires explicit confirmation.linkEvidence=true and an idempotency key.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "disciplineId": { "type": "string" },
+          "request": { "type": "object", "additionalProperties": true }
+        },
+        "required": ["disciplineId", "request"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_assess_discipline",
+      "title": "Record decision or review discipline compliance",
+      "description": "Record compliant, violated, or not_applicable for an exact decision or case review. Requires explicit confirmation.assessment=true and an idempotency key; confirmed records are labeled human_confirmed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "disciplineId": { "type": "string" },
+          "request": { "type": "object", "additionalProperties": true }
+        },
+        "required": ["disciplineId", "request"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
       "name": "investrace_validate",
       "title": "Validate an investment decision",
       "description": "Validate and normalize a proposed decision without saving it. Resolve every readiness.missing item before finalization.",
+      "_meta": { "investrace/quoteFreshness": "required_when_current_price_dependent" },
       "inputSchema": {
         "type": "object",
         "properties": { "decision": { "type": "object", "additionalProperties": true } },
@@ -30,6 +123,7 @@
       "name": "investrace_commit",
       "title": "Save an investment decision",
       "description": "Save a draft or explicitly finalized decision. The request must include a new idempotencyKey and confirmation; finalized mode requires confirmation.finalize=true. Tool invocation itself is not user consent.",
+      "_meta": { "investrace/quoteFreshness": "required_when_current_price_dependent" },
       "inputSchema": { "$ref": "#/$defs/requestInput", "$defs": { "requestInput": { "type": "object", "properties": { "request": { "type": "object", "additionalProperties": true } }, "required": ["request"], "additionalProperties": false } } },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
     },
@@ -52,6 +146,13 @@
       "title": "Record a post-trade execution",
       "description": "Atomically record an immutable execution and create a post_trade draft when no exact finalized decision exists. Requires idempotencyKey and confirmation.execution=true.",
       "inputSchema": { "$ref": "#/$defs/requestInput", "$defs": { "requestInput": { "type": "object", "properties": { "request": { "type": "object", "additionalProperties": true } }, "required": ["request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_correct_execution",
+      "title": "Append an audited execution correction",
+      "description": "Append a correction for the latest execution and recompute its derived snapshot without overwriting the original row. Requires executionId, a distinct idempotencyKey, and confirmation.executionCorrection=true for the exact corrected execution.",
+      "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "executionId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["executionId", "request"], "additionalProperties": false } } },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
     },
     {

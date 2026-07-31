@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Investrace Agent API
-  version: 1.0.0
-  description: API-first interface for investment decisions, multi-instrument cases, case reviews, executions, and reminders through trusted agents.
+  version: 1.4.0
+  description: API-first interface for investment decisions, disciplines, total assets, multi-instrument cases, case reviews, executions, and reminders through trusted agents.
 servers:
   - url: http://127.0.0.1:8798
     description: Local single-user service
@@ -94,7 +94,12 @@ paths:
   /api/agent/v1/context:
     get:
       operationId: getInvestmentJournalContext
-      summary: Read the current portfolio and decision context
+      summary: Refresh portfolio quotes, then read the current portfolio and decision context
+      description: >
+        Attempts to refresh every current position before returning. quoteFreshness is fresh only
+        when every position has a successful, non-expired refresh. Partial or unavailable results
+        retain saved prices solely as explicitly flagged fallback values; the deterministic client
+        exits non-zero for those statuses.
       parameters:
         - $ref: "#/components/parameters/AgentClientId"
       responses:
@@ -104,17 +109,185 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [apiVersion, ownerMode, portfolio, investmentCases, caseReviews, recentDecisions, notificationCapability]
+                required: [apiVersion, ownerMode, portfolio, quoteFreshness, investmentCases, caseReviews, recentDecisions, disciplines, notificationCapability]
                 properties:
                   apiVersion: { const: v1 }
                   ownerMode: { const: local-single-user }
                   portfolio: { type: [object, "null"], additionalProperties: true }
+                  quoteFreshness: { $ref: "#/components/schemas/AgentQuoteFreshness" }
                   investmentCases: { type: array, items: { type: object, additionalProperties: true } }
                   caseReviews: { type: array, items: { type: object, additionalProperties: true } }
                   recentDecisions: { type: array, items: { type: object, additionalProperties: true } }
+                  disciplines:
+                    description: Compact active-discipline summaries only; query the discipline endpoint for full rationale and history.
+                    type: object
+                    required: [totalActive, truncated, filters, items]
+                    properties:
+                      totalActive: { type: integer, minimum: 0 }
+                      truncated: { type: boolean }
+                      filters: { type: object, additionalProperties: true }
+                      items: { type: array, maxItems: 12, items: { $ref: "#/components/schemas/DisciplineSummary" } }
                   notificationCapability: { $ref: "#/components/schemas/NotificationCapability" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/RemoteDisabled" }
+  /api/agent/v1/disciplines:
+    get:
+      operationId: listInvestmentDisciplines
+      summary: Filter versioned investment disciplines
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+        - { name: status, in: query, schema: { type: string, enum: [draft, active, deprecated, superseded] } }
+        - { name: category, in: query, schema: { type: string } }
+        - { name: scenario, in: query, schema: { type: string } }
+        - { name: instrumentType, in: query, schema: { type: string } }
+        - { name: symbol, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Filtered disciplines with full current-version content }
+    post:
+      operationId: createInvestmentDiscipline
+      summary: Create a confirmed draft discipline
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/DisciplineSaveCommit" } } }
+      responses:
+        "201": { description: Draft discipline created with audit record }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/disciplines/validate:
+    post:
+      operationId: validateInvestmentDiscipline
+      summary: Validate discipline content without saving or activation
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/DisciplineContent" } } }
+      responses:
+        "200": { description: Valid normalized content; automaticActivation is always false }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+  /api/agent/v1/disciplines/{id}:
+    get:
+      operationId: getInvestmentDiscipline
+      summary: Read one discipline with source evidence, assessments, and version history
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Discipline detail }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      operationId: versionInvestmentDiscipline
+      summary: Preserve the old version and create a confirmed replacement draft
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/DisciplineSaveCommit" } } }
+      responses:
+        "200": { description: New draft version created; an active old version remains effective until separate activation confirmation }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/disciplines/{id}/transition:
+    post:
+      operationId: transitionInvestmentDiscipline
+      summary: Activate, deprecate, or atomically supersede a discipline
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/DisciplineTransitionCommit" } } }
+      responses:
+        "200": { description: Lifecycle state changed without deleting history }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/disciplines/{id}/evidence:
+    post:
+      operationId: linkInvestmentDisciplineEvidence
+      summary: Link a confirmed case, decision, or review source
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/DisciplineEvidenceCommit" } } }
+      responses:
+        "201": { description: Source evidence linked and audited }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/agent/v1/disciplines/{id}/assessments:
+    post:
+      operationId: assessInvestmentDiscipline
+      summary: Record confirmed compliance for an exact decision or review
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/DisciplineAssessmentCommit" } } }
+      responses:
+        "201": { description: Human-confirmed compliant, violated, or not_applicable result recorded }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/assets/context:
+    get:
+      operationId: getTotalAssetsContext
+      summary: Read total assets without changing the investment portfolio contract
+      description: >
+        Returns brokerage, bank, digital-wallet, wealth-management and other asset
+        accounts as a separate totalAssets object. Manual balances include source,
+        as-of and freshness status. Bank balances are never exposed as tradable cash.
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+        - name: currency
+          in: query
+          schema: { type: string, enum: [CNY, HKD, USD], default: CNY }
+      responses:
+        "200":
+          description: Current total-assets context
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [apiVersion, ownerMode, totalAssets, agent]
+                properties:
+                  apiVersion: { const: v1 }
+                  ownerMode: { const: local-single-user }
+                  totalAssets: { $ref: "#/components/schemas/AgentTotalAssetsOverview" }
+                  agent: { type: object, additionalProperties: true }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/RemoteDisabled" }
+  /api/agent/v1/manual-assets/{assetId}/valuations:
+    post:
+      operationId: appendManualAssetValuation
+      summary: Append a confirmed, idempotent manual asset valuation
+      description: Requires the separate assets:write scope. The operation appends history and never overwrites a prior valuation.
+      parameters:
+        - { name: assetId, in: path, required: true, schema: { type: string, minLength: 1 } }
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value, currency, asOf, idempotencyKey, confirmation]
+              properties:
+                value: { type: number, minimum: 0 }
+                currency: { type: string, enum: [CNY, HKD, USD] }
+                asOf: { type: string, format: date-time }
+                note: { type: string, maxLength: 500 }
+                idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+                confirmation:
+                  type: object
+                  required: [record]
+                  properties: { record: { const: true } }
+      responses:
+        "201":
+          description: Valuation appended and total-assets snapshot created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ManualAssetValuationResult" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/RemoteDisabled" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
   /api/agent/v1/cash-ledger/deposits:
     post:
       operationId: recordCashDeposit
@@ -363,6 +536,26 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/RemoteDisabled" }
         "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/executions/{executionId}/corrections:
+    post:
+      operationId: correctExecution
+      summary: Append an explicitly confirmed correction for the latest execution and recompute its derived snapshot
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+        - { name: executionId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecutionCorrectionCommit" }
+      responses:
+        "201": { description: Correction, replacement derived snapshot, and audit request appended }
+        "200": { description: Idempotent replay }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/RemoteDisabled" }
+        "404": { description: Execution not found }
+        "409": { $ref: "#/components/responses/Conflict" }
 components:
   securitySchemes:
     bearerAuth:
@@ -377,6 +570,105 @@ components:
       description: Non-secret client label retained in the audit record.
       schema: { type: string, maxLength: 100 }
   schemas:
+    DisciplineApplicability:
+      type: object
+      required: [scenarios, instrumentTypes, symbols, caseTypes]
+      properties:
+        scenarios: { type: array, maxItems: 30, items: { type: string } }
+        instrumentTypes: { type: array, items: { type: string, enum: [equity, option, fund, bond, cash, crypto, other] } }
+        symbols: { type: array, maxItems: 50, items: { type: string } }
+        caseTypes: { type: array, items: { type: string, enum: [single_asset, rotation, basket, pair_trade, hedge, event, other] } }
+    DisciplineContent:
+      type: object
+      required: [name, category, normalizedRule, rationale, applicability, triggerConditions, prohibitedActions, confidence]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 160 }
+        category: { type: string, enum: [entry, exit, position_sizing, risk, options, process, psychology, other] }
+        normalizedRule: { type: string, minLength: 5, maxLength: 4000 }
+        rationale: { type: string, minLength: 1, maxLength: 8000 }
+        applicability: { $ref: "#/components/schemas/DisciplineApplicability" }
+        triggerConditions: { type: string, minLength: 1, maxLength: 4000 }
+        prohibitedActions: { type: string, minLength: 1, maxLength: 4000 }
+        exceptions: { type: string, maxLength: 4000, default: "" }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+    DisciplineSummary:
+      type: object
+      required: [id, name, category, normalizedRule, applicability, triggerConditions, prohibitedActions, summaryTruncated, confidence, version, validationCount]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        category: { type: string }
+        normalizedRule: { type: string }
+        applicability: { $ref: "#/components/schemas/DisciplineApplicability" }
+        triggerConditions: { type: string }
+        prohibitedActions: { type: string }
+        summaryTruncated: { type: boolean }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        version: { type: integer, minimum: 1 }
+        validationCount: { type: integer, minimum: 0 }
+        lastValidatedAt: { type: [string, "null"], format: date-time }
+    DisciplineSaveCommit:
+      type: object
+      required: [idempotencyKey, confirmation, discipline]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [saveDiscipline]
+          properties: { saveDiscipline: { const: true } }
+        discipline: { $ref: "#/components/schemas/DisciplineContent" }
+    DisciplineTransitionCommit:
+      type: object
+      required: [idempotencyKey, confirmation, action, reason]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        action: { type: string, enum: [activate, deprecate, supersede] }
+        reason: { type: string, minLength: 1, maxLength: 2000 }
+        confirmation:
+          type: object
+          description: The field matching action must be exactly true after separate user confirmation.
+          properties:
+            activate: { type: boolean }
+            deprecate: { type: boolean }
+            supersede: { type: boolean }
+        replacement: { $ref: "#/components/schemas/DisciplineContent" }
+    DisciplineEvidenceCommit:
+      type: object
+      required: [idempotencyKey, confirmation, evidence]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [linkEvidence]
+          properties: { linkEvidence: { const: true } }
+        evidence:
+          type: object
+          required: [evidenceType, evidenceId]
+          properties:
+            evidenceType: { type: string, enum: [case, decision, review] }
+            evidenceId: { type: string, format: uuid }
+            relation: { type: string, enum: [source, supports, contradicts, validation], default: source }
+            note: { type: string, maxLength: 2000 }
+    DisciplineAssessmentCommit:
+      type: object
+      required: [idempotencyKey, confirmation, assessment]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [assessment]
+          properties: { assessment: { const: true } }
+        assessment:
+          type: object
+          required: [outcome, note, assessedAt]
+          description: At least decisionId or reviewId is required. Accepted writes are labeled human_confirmed; automatic suggestions use a separate non-authoritative channel.
+          properties:
+            caseId: { type: [string, "null"], format: uuid }
+            decisionId: { type: [string, "null"], format: uuid }
+            reviewId: { type: [string, "null"], format: uuid }
+            outcome: { type: string, enum: [compliant, violated, not_applicable] }
+            note: { type: string, minLength: 1, maxLength: 4000 }
+            assessedAt: { type: string, format: date-time }
     AgentCaseCloseInput:
       type: object
       required: [idempotencyKey, confirmation]
@@ -567,6 +859,91 @@ components:
         settingsEnabled: { type: boolean }
         recipientConfigured: { type: boolean }
         deliveryConfigured: { type: boolean }
+    AgentTotalAssetsOverview:
+      type: object
+      required: [status, displayCurrency, total, totalsByCurrency, accounts, items, issues, fxFreshness, calculatedAt, portfolioVersion]
+      properties:
+        status: { type: string, enum: [complete, partial, unavailable] }
+        displayCurrency: { type: string, enum: [CNY, HKD, USD] }
+        total: { type: [number, "null"] }
+        totalsByCurrency:
+          type: object
+          additionalProperties: { type: number }
+        accounts:
+          type: array
+          items: { type: object, additionalProperties: true }
+        items:
+          type: array
+          items:
+            type: object
+            required: [accountId, accountKey, accountType, assetId, assetName, nativeValue, nativeCurrency, convertedValue, valuationSource, asOf, recordedAt, freshnessStatus]
+            properties:
+              accountId: { type: string }
+              accountKey: { type: string }
+              accountType: { type: string, enum: [brokerage, bank, digital_wallet, wealth_management, other] }
+              assetId: { type: [string, "null"] }
+              assetName: { type: string }
+              nativeValue: { type: number }
+              nativeCurrency: { type: string, enum: [CNY, HKD, USD] }
+              convertedValue: { type: [number, "null"] }
+              valuationSource: { type: string }
+              asOf: { type: [string, "null"], format: date-time }
+              recordedAt: { type: [string, "null"], format: date-time }
+              freshnessStatus: { type: string }
+        issues:
+          type: array
+          items:
+            type: object
+            required: [code, accountId, message]
+            properties:
+              code: { type: string }
+              accountId: { type: string }
+              assetId: { type: string }
+              message: { type: string }
+        fxFreshness:
+          type: [object, "null"]
+          additionalProperties: true
+        calculatedAt: { type: string, format: date-time }
+        portfolioVersion: { type: [string, "null"] }
+    ManualAssetValuationResult:
+      type: object
+      required: [id, manualAssetId, value, currency, asOf, recordedAt, auditRequestId, replayed]
+      properties:
+        id: { type: string }
+        manualAssetId: { type: string }
+        value: { type: number, minimum: 0 }
+        currency: { type: string, enum: [CNY, HKD, USD] }
+        asOf: { type: string, format: date-time }
+        recordedAt: { type: string, format: date-time }
+        auditRequestId: { type: string }
+        replayed: { type: boolean }
+    AgentQuoteFreshness:
+      type: object
+      required: [status, code, requestedAt, refreshedAt, maxAgeSeconds, items]
+      properties:
+        status: { type: string, enum: [fresh, partial, unavailable, not_applicable] }
+        code:
+          type: [string, "null"]
+          enum: [agent_context_quotes_partial, agent_context_quotes_unavailable, null]
+        requestedAt: { type: string, format: date-time }
+        refreshedAt:
+          type: [string, "null"]
+          format: date-time
+          description: Actual completion time of this context refresh when at least one quote succeeded.
+        maxAgeSeconds: { type: integer, minimum: 0 }
+        items:
+          type: array
+          items:
+            type: object
+            required: [symbol, status, source, asOf, ingestedAt, priceMode, error]
+            properties:
+              symbol: { type: string }
+              status: { type: string, enum: [fresh, stale, unavailable] }
+              source: { type: [string, "null"] }
+              asOf: { type: [string, "null"], description: Provider market-event time; an older exchange event may still be the latest closed-market observation. }
+              ingestedAt: { type: [string, "null"], description: Provider ingestion time used for max-age enforcement when present. }
+              priceMode: { type: string }
+              error: { type: [string, "null"] }
     ScheduledOnceNotification:
       type: object
       required: [ruleType, scheduledAt, timeZone, title, actionText]
@@ -612,7 +989,9 @@ components:
         side: { type: string, enum: [buy, sell] }
         executedAt: { type: string, description: Exact execution time supplied by the user }
         price: { type: number, exclusiveMinimum: 0 }
-        quantity: { type: number, exclusiveMinimum: 0 }
+        quantity: { type: number, exclusiveMinimum: 0, description: Security units for ordinary instruments; contract count for options }
+        instrumentType: { type: string, enum: [equity, option, fund, bond, cash, crypto, other], default: equity }
+        contractMultiplier: { type: integer, minimum: 1, maximum: 1000000000, default: 1, description: Required explicitly when instrumentType is option }
         fees: { type: number, minimum: 0, default: 0 }
         quoteCurrency: { type: string, description: Broker-reported trade/quote currency; defaults to the security currency }
         settlementCurrency: { type: string, description: Explicit broker cash settlement currency; required for cross-currency settlement and must match the selected account cash currency }
@@ -628,7 +1007,7 @@ components:
       required: [broker, channel]
       description: Raw broker contract-note fields. Callers copy values; Investrace derives settlement and never substitutes a generic market spot rate.
       properties:
-        broker: { type: string, minLength: 1, example: 财信证券 }
+        broker: { type: string, minLength: 1, example: 示例券商 }
         channel: { type: string, enum: [stock_connect], default: stock_connect }
         settlementPrincipal: { $ref: "#/components/schemas/ContractNoteMoney" }
         netCashAmount: { $ref: "#/components/schemas/ContractNoteMoney" }
@@ -679,7 +1058,18 @@ components:
           required: [execution]
           properties:
             execution: { const: true }
-        execution: { $ref: "#/components/schemas/ExecutionInput", description: Same-currency trades remain price × quantity ± fees. Cross-currency trades require an explicit exact settlement principal or settlement FX rate; the service never uses market FX for broker cash accounting. }
+        execution: { $ref: "#/components/schemas/ExecutionInput", description: Principal is price × quantity × contractMultiplier and fees remain separate. Cross-currency trades require an explicit exact settlement principal or settlement FX rate; the service never uses market FX for broker cash accounting. }
+    ExecutionCorrectionCommit:
+      type: object
+      required: [idempotencyKey, confirmation, reason, correctedExecution]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [executionCorrection]
+          properties: { executionCorrection: { const: true } }
+        reason: { type: string, minLength: 1, maxLength: 1000 }
+        correctedExecution: { $ref: "#/components/schemas/ExecutionInput" }
     PostTradeExecutionCommit:
       type: object
       required: [idempotencyKey, confirmation, trade]
@@ -731,6 +1121,9 @@ components:
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     RemoteDisabled:
       description: Remote Agent API access is disabled
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: Requested local record was not found
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     NotConfigured:
       description: Agent API token is not configured on the server

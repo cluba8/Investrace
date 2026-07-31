@@ -1,6 +1,19 @@
 import {describe,expect,it,vi} from "vitest";
 import {createDisabledMarketDataProvider,createHttpMarketDataProvider,createMarketDataProvider} from "./market-data";
 
+const openApi=(extraPaths:Record<string,unknown>={},dynamicResolve=true)=>Response.json({
+  info:{title:"MarketCow",version:"0.2.0"},
+  paths:{
+    "/v1/quotes/query":{},
+    "/v1/market-bars/query":{},
+    "/v1/instruments:resolve":{},
+    ...(dynamicResolve?{"/v1/instruments:resolve/query":{}}:{}),
+    "/v1/instruments/search":{},
+    "/v1/fundamentals":{},
+    ...extraPaths,
+  },
+});
+
 describe("market data providers",()=>{
   it("defaults to a fully disabled provider when no provider is configured",async()=>{
     const provider=createMarketDataProvider({});
@@ -9,35 +22,29 @@ describe("market data providers",()=>{
     await expect(provider.fx()).rejects.toMatchObject({capability:"fx"});
   });
 
-  it("uses capability discovery and normalizes the public provider protocol",async()=>{
+  it("discovers the MarketCow contract through OpenAPI and normalizes its protocol",async()=>{
     const fetcher=vi.fn(async(input:string|URL,init?:RequestInit)=>{
       const url=String(input);
       expect((init?.headers as Record<string,string>).authorization).toBe("Bearer provider-secret");
-      if(url.endsWith("/v1/capabilities"))return Response.json({provider:{id:"fixture"},capabilities:{quotes:true,history:true,fx:true,search:false,fundamentals:false}});
-      if(url.includes("/v1/quotes/EXAMPLE/history"))return Response.json({bars:[{barAt:"2026-07-16T20:00:00Z",close:42}]});
-      if(url.endsWith("/v1/quotes/EXAMPLE?provider=longport&refresh=true"))return Response.json({symbol:"EXAMPLE",price:42,changePct:1.5,asOf:"2026-07-16T20:00:00Z",cached:true});
+      if(url.endsWith("/openapi.json"))return openApi({"/v1/fx":{}});
+      if(url.includes("/v1/quotes/EXAMPLE.XNAS/history"))return Response.json({bars:[{barAt:"2026-07-16T20:00:00Z",close:42}]});
+      if(url.endsWith("/v1/quotes/EXAMPLE.XNAS?provider=longport&refresh=true"))return Response.json({symbol:"EXAMPLE.XNAS",price:42,changePct:1.5,asOf:"2026-07-16T20:00:00Z",cached:true});
       if(url.includes("/v1/fx?"))return Response.json({base:"USD",rates:{USD:1,CNY:7.2,HKD:7.8},asOf:"2026-07-16T00:00:00Z",source:"fixture"});
       return new Response(null,{status:404});
     });
     const provider=createHttpMarketDataProvider({baseUrl:"http://provider.test",token:"provider-secret"},fetcher);
-    expect(await provider.status()).toMatchObject({provider:"fixture",available:true,capabilities:{quotes:true,history:true,fx:true,search:false}});
-    expect(await provider.quote("EXAMPLE.US")).toMatchObject({status:"available",price:42,changePct:1.5,priceMode:"cached"});
-    expect(await provider.history("EXAMPLE.US")).toEqual([{barAt:"2026-07-16T20:00:00Z",close:42}]);
+    expect(await provider.status()).toMatchObject({provider:"MarketCow 0.2.0",available:true,capabilities:{quotes:true,history:true,fx:true,search:true}});
+    expect(await provider.quote("EXAMPLE.XNAS")).toMatchObject({status:"available",price:42,changePct:1.5,priceMode:"cached"});
+    expect(await provider.history("EXAMPLE.XNAS")).toEqual([{barAt:"2026-07-16T20:00:00Z",close:42}]);
     expect(await provider.fx()).toMatchObject({ratesPerUsd:{USD:1,CNY:7.2,HKD:7.8}});
-    await expect(provider.search("EXAMPLE")).rejects.toMatchObject({capability:"search"});
   });
 
-  it("keeps the existing service compatible when discovery and explicit FX are absent",async()=>{
-    const fetcher=vi.fn(async(input:string|URL)=>{
-      const url=String(input);
-      if(url.endsWith("/v1/capabilities")||url.includes("/v1/fx?"))return new Response(null,{status:404});
-      if(url.endsWith("/v1/quotes/CNY%3DX?provider=longport&refresh=true"))return Response.json({symbol:"CNY=X",price:7.1,quote_at:"2026-07-16T00:00:00Z",source:"legacy"});
-      if(url.endsWith("/v1/quotes/HKD%3DX?provider=longport&refresh=true"))return Response.json({symbol:"HKD=X",price:7.8,quote_at:"2026-07-16T00:00:00Z",source:"legacy"});
-      return new Response(null,{status:404});
-    });
+  it("fails closed when OpenAPI discovery is absent instead of enabling legacy symbols",async()=>{
+    const fetcher=vi.fn(async(_input:string|URL)=>new Response(null,{status:404}));
     const provider=createHttpMarketDataProvider({baseUrl:"http://legacy.test"},fetcher);
-    expect(await provider.status()).toMatchObject({available:true,message:"已连接兼容旧版协议的数据服务",capabilities:{quotes:true,fx:true}});
-    expect(await provider.fx()).toMatchObject({ratesPerUsd:{USD:1,CNY:7.1,HKD:7.8},source:"legacy"});
+    expect(await provider.status()).toMatchObject({available:false,capabilities:{quotes:false,history:false},message:"MarketCow 接口发现返回 404"});
+    await expect(provider.quote("0700.HK")).resolves.toMatchObject({status:"unavailable"});
+    expect(fetcher.mock.calls.some(([input])=>String(input).includes("/v1/quotes/"))).toBe(false);
   });
 
   it("reports an invalid HTTP configuration without making network calls",async()=>{
@@ -46,36 +53,85 @@ describe("market data providers",()=>{
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it("loads multiple quotes through one provider batch request",async()=>{
+  it("converts deterministic CN and HK identities before a batch quote request",async()=>{
     const fetcher=vi.fn(async(input:string|URL,init?:RequestInit)=>{
       const url=String(input);
-      if(url.endsWith("/v1/capabilities"))return Response.json({capabilities:{quotes:true}});
+      if(url.endsWith("/openapi.json"))return openApi();
       if(url.endsWith("/v1/quotes/query")){
-        expect(init?.method).toBe("POST");
-        expect(JSON.parse(String(init?.body))).toEqual({symbols:["2400.HK","BRK-B","MISSING"],provider:"longport",refresh:true,allow_fallback:false});
-        return Response.json({count:2,items:[
-        {symbol:"2400.HK",price:43.86,exchange:"XHKG",cached:false,source:"fixture"},
-        {symbol:"BRK-B",price:500,exchange:"NYSE",cached:true,source:"fixture"},
-        ],errors:[{symbol:"MISSING",status:"unavailable",error:"upstream unavailable"}]});
+        expect(JSON.parse(String(init?.body))).toEqual({symbols:["2400.XHKG","600519.XSHG","000001.XSHE","920001.XBSE","MCD.XNYS","SOXX.ARCX"],provider:"longport",refresh:true,allow_fallback:false});
+        return Response.json({count:6,items:[
+          {symbol:"2400.XHKG",price:43.86,exchange:"XHKG",cached:false,source:"fixture"},
+          {symbol:"600519.XSHG",price:1300,exchange:"XSHG",cached:false,source:"fixture"},
+          {symbol:"000001.XSHE",price:10,exchange:"XSHE",cached:false,source:"fixture"},
+          {symbol:"920001.XBSE",price:20,exchange:"XBSE",cached:false,source:"fixture"},
+          {symbol:"MCD.XNYS",price:300,exchange:"XNYS",cached:false,source:"fixture"},
+          {symbol:"SOXX.ARCX",price:350,exchange:"ARCX",cached:false,source:"fixture"},
+        ],errors:[]});
       }
       return new Response(null,{status:404});
     });
     const provider=createHttpMarketDataProvider({baseUrl:"http://provider.test"},fetcher);
-    await provider.status();
-    await expect(provider.quotes?.(["2400.HK","BRK.B","MISSING"])).resolves.toEqual([
-      expect.objectContaining({symbol:"2400.HK",status:"available",price:43.86,priceMode:"realtime",latencyMs:expect.any(Number)}),
-      expect.objectContaining({symbol:"BRK.B",status:"available",price:500,priceMode:"cached",latencyMs:expect.any(Number)}),
-      expect.objectContaining({symbol:"MISSING",status:"error",error:"upstream unavailable",latencyMs:expect.any(Number)}),
+    const result=await provider.quotes?.(["2400.HK","600519.SH","000001.SZ","920001.BJ","MCD.NYSE","SOXX.ARCA"]);
+    expect(result?.map(item=>[item.symbol,item.status])).toEqual([
+      ["2400.HK","available"],["600519.SH","available"],["000001.SZ","available"],["920001.BJ","available"],["MCD.NYSE","available"],["SOXX.ARCA","available"],
     ]);
-    expect(fetcher.mock.calls.filter(([input])=>String(input).endsWith("/v1/quotes/query")).length).toBe(1);
-    expect(fetcher.mock.calls.some(([input])=>/\/v1\/quotes\/2400/.test(String(input)))).toBe(false);
+    expect(fetcher.mock.calls.some(([input])=>String(input).includes("/v1/instruments:resolve"))).toBe(false);
   });
 
-  it("uses LongPort for every market in one batch and preserves input order",async()=>{
-    const requests:Array<{url:string;init?:RequestInit}>=[];const fetcher=vi.fn(async(input:string|URL,init?:RequestInit)=>{const url=String(input);requests.push({url,init});if(url.endsWith("/v1/capabilities"))return Response.json({capabilities:{quotes:true}});if(url.endsWith("/v1/quotes/query"))return Response.json({items:[{symbol:"MU",price:120,exchange:"NASDAQ",source:"longport"},{symbol:"600519.SH",price:1300,exchange:"XSHG",source:"longport"},{symbol:"0700.HK",price:470,exchange:"HKG",source:"longport"}],errors:[]});return new Response(null,{status:404});});
-    const provider=createHttpMarketDataProvider({baseUrl:"http://provider.test"},fetcher);const result=await provider.quotes?.(["0700.HK","600519.SH","MU"]);
-    expect(result?.map(item=>item.symbol)).toEqual(["0700.HK","600519.SH","MU"]);expect(result?.every(item=>item.status==="available")).toBe(true);
-    const batch=requests.find(item=>item.url.endsWith("/v1/quotes/query"));expect(JSON.parse(String(batch?.init?.body))).toEqual({symbols:["0700.HK","600519.SH","MU"],provider:"longport",refresh:true,allow_fallback:false});
-    expect(requests.some(item=>/provider=(tushare|yahoo)/.test(item.url))).toBe(false);
+  it("resolves US instruments, caches successful mappings, and never guesses a missing MIC",async()=>{
+    let resolveBatches=0;
+    const fetcher=vi.fn(async(input:string|URL,init?:RequestInit)=>{
+      const url=String(input);
+      if(url.endsWith("/openapi.json"))return openApi();
+      if(url.endsWith("/v1/instruments:resolve/query")){
+        resolveBatches++;
+        expect(JSON.parse(String(init?.body))).toEqual({namespace:"provider:longport",symbols:["MU.US","MISSING.US"]});
+        return Response.json({namespace:"provider:longport",count:2,resolved_count:1,error_count:1,items:[
+          {namespace:"provider:longport",external_symbol:"MU.US",status:"resolved",instrument_id:"MU.XNAS",resolution:"upstream"},
+          {namespace:"provider:longport",external_symbol:"MISSING.US",status:"error",error:{code:"not_found",message:"instrument not found"}},
+        ]});
+      }
+      if(url.endsWith("/v1/quotes/query")){
+        expect(JSON.parse(String(init?.body))).toEqual({symbols:["MU.XNAS","600519.XSHG"],provider:"longport",refresh:true,allow_fallback:false});
+        return Response.json({items:[
+          {symbol:"600519.XSHG",price:1300,exchange:"XSHG",source:"longport"},
+          {symbol:"MU.XNAS",price:120,exchange:"XNAS",source:"longport"},
+        ],errors:[]});
+      }
+      return new Response(null,{status:404});
+    });
+    const provider=createHttpMarketDataProvider({baseUrl:"http://provider.test"},fetcher);
+    const first=await provider.quotes?.(["MU","600519.SH","MISSING"]);
+    expect(first?.map(item=>item.symbol)).toEqual(["MU","600519.SH","MISSING"]);
+    expect(first?.slice(0,2).every(item=>item.status==="available")).toBe(true);
+    expect(first?.at(2)).toMatchObject({status:"unavailable",error:"MarketCow 无法解析证券市场：MISSING（not_found: instrument not found）"});
+    await provider.quote("MU");
+    expect(resolveBatches).toBe(1);
+    const batch=fetcher.mock.calls.find(([input])=>String(input).endsWith("/v1/quotes/query"));
+    expect(String(batch?.[1]?.body)).not.toContain("MISSING");
+  });
+
+  it("falls back to the registry resolver during a rolling MarketCow upgrade",async()=>{
+    const fetcher=vi.fn(async(input:string|URL)=>{
+      const url=String(input);
+      if(url.endsWith("/openapi.json"))return openApi({},false);
+      if(url.includes("/v1/instruments:resolve?")&&url.includes("external_symbol=MU.US"))return Response.json({instrument_id:"MU.XNAS"});
+      if(url.endsWith("/v1/quotes/MU.XNAS?provider=longport&refresh=true"))return Response.json({symbol:"MU.XNAS",price:120});
+      return new Response(null,{status:404});
+    });
+    const provider=createHttpMarketDataProvider({baseUrl:"http://provider.test"},fetcher);
+    await expect(provider.quote("MU")).resolves.toMatchObject({status:"available",price:120});
+    expect(fetcher.mock.calls.some(([input])=>String(input).endsWith("/v1/instruments:resolve/query"))).toBe(false);
+  });
+
+  it("rejects a quote whose canonical response identity differs from the request",async()=>{
+    const fetcher=vi.fn(async(input:string|URL)=>{
+      const url=String(input);
+      if(url.endsWith("/openapi.json"))return openApi();
+      if(url.endsWith("/v1/quotes/700.XHKG?provider=longport&refresh=true"))return Response.json({symbol:"700.XNAS",price:42});
+      return new Response(null,{status:404});
+    });
+    const provider=createHttpMarketDataProvider({baseUrl:"http://provider.test"},fetcher);
+    await expect(provider.quote("0700.HK")).resolves.toMatchObject({status:"unavailable",error:"Provider 返回的证券与请求市场不匹配"});
   });
 });

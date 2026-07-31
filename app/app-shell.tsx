@@ -11,9 +11,11 @@ import {
   ChevronRight,
   FilePlus2,
   KeyRound,
+  Landmark,
   LayoutDashboard,
   Menu,
   Settings,
+  ShieldCheck,
   WalletCards,
   X,
 } from "lucide-react";
@@ -29,8 +31,10 @@ import { api, apiUrl } from "../src/lib/api";
 const navigation = [
   { label: "总览", href: "/", icon: LayoutDashboard },
   { label: "待行动", href: "/actions", icon: CheckSquare2 },
+  { label: "资产管理", href: "/assets", icon: Landmark },
   { label: "投资组合", href: "/portfolio", icon: WalletCards },
   { label: "决策记录", href: "/decisions", icon: BookOpen },
+  { label: "投资纪律", href: "/disciplines", icon: ShieldCheck },
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {

@@ -120,7 +120,8 @@ if [[ "$WITH_MARKETCOW" == true ]]; then
   # 终端 2：投轨
   npm run dev
 
-然后访问 http://127.0.0.1:4174
+然后访问开发 Web：http://127.0.0.1:4175
+验证开发 API：curl --fail http://127.0.0.1:8799/api/health
 EOF
 else
   set_env_value MARKET_DATA_PROVIDER disabled
@@ -132,6 +133,7 @@ else
 
   npm run dev
 
-然后访问 http://127.0.0.1:4174
+然后访问开发 Web：http://127.0.0.1:4175
+验证开发 API：curl --fail http://127.0.0.1:8799/api/health
 EOF
 fi

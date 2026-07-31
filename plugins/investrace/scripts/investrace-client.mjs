@@ -6,15 +6,15 @@ import { invoke, routes } from "./investrace-api.mjs";
 const [command, ...argv] = process.argv.slice(2);
 const operation = command?.replaceAll("-", "_");
 if (!operation || !routes[operation]) {
-  process.stderr.write(`Usage: investrace-client.mjs <${Object.keys(routes).join("|")}> [--decision-id ID] [--case-id ID] [--asset-id ID] [--file FILE]\n`);
+  process.stderr.write(`Usage: investrace-client.mjs <${Object.keys(routes).join("|")}> [--decision-id ID] [--execution-id ID] [--case-id ID] [--asset-id ID] [--discipline-id ID] [--file FILE]\n`);
   process.exit(1);
 }
 const args = {};
-for (const [flag, field] of [["--decision-id", "decisionId"], ["--case-id", "caseId"], ["--asset-id", "assetId"]]) {
+for (const [flag, field] of [["--decision-id", "decisionId"], ["--execution-id", "executionId"], ["--case-id", "caseId"], ["--asset-id", "assetId"], ["--discipline-id", "disciplineId"], ["--status", "status"], ["--category", "category"], ["--scenario", "scenario"], ["--instrument-type", "instrumentType"], ["--symbol", "symbol"]]) {
   const index = argv.indexOf(flag);
   if (index >= 0) args[field] = argv[index + 1];
 }
-if (!["context", "assets_context"].includes(operation)) {
+if (!["context", "assets_context", "disciplines"].includes(operation)) {
   const fileIndex = argv.indexOf("--file");
   const raw = fileIndex >= 0 ? readFileSync(argv[fileIndex + 1], "utf8") : readFileSync(0, "utf8");
   if (!raw.trim()) throw new Error(`${command} requires a JSON request body`);

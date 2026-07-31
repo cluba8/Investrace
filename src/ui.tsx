@@ -132,16 +132,10 @@ function useBootstrap() {
 export function Dashboard() {
   const { data, isLoading, error } = useBootstrap();
   const [displayCurrency, setDisplayCurrency] = useState<CurrencyCode>("CNY");
-  const capabilities = useQuery({
-    queryKey: ["market-capabilities"],
-    queryFn: api.marketCapabilities,
-    staleTime: 30_000,
-  });
   const fxQuery = useQuery({
     queryKey: ["market-fx"],
     queryFn: api.marketFx,
     staleTime: FX_CLIENT_STALE_TIME,
-    enabled: capabilities.data?.capabilities.fx === true,
   });
   if (isLoading) return <Loading />;
   if (error || !data) return <ErrorState message={error?.message} />;
@@ -162,9 +156,9 @@ export function Dashboard() {
     : null;
   const fxMeta = fxQuery.data
     ? `${fxQuery.data.stale ? "过期缓存" : fxQuery.data.cached ? "本周缓存" : "本周更新"} · ${quoteSourceLabel(fxQuery.data.source)} · ${quoteTimeLabel(fxQuery.data.fetchedAt)}`
-    : capabilities.data?.capabilities.fx
+    : fxQuery.isLoading
       ? "正在获取汇率"
-      : "未启用自动汇率";
+      : "汇率暂不可用";
   return (
     <main className="page dashboard">
       <section className="metrics dashboard-metrics">
@@ -1227,7 +1221,6 @@ export function PortfolioPage() {
     queryKey: ["market-fx"],
     queryFn: api.marketFx,
     staleTime: FX_CLIENT_STALE_TIME,
-    enabled: capabilities.data?.capabilities.fx === true,
   });
   const historyQuery = useQuery({
     queryKey: ["portfolio-history"],
@@ -1390,9 +1383,9 @@ export function PortfolioPage() {
   };
   const fxMeta = fxQuery.data
     ? `${fxQuery.data.stale ? "过期缓存" : fxQuery.data.cached ? "本周缓存" : "本周更新"} · ${quoteSourceLabel(fxQuery.data.source)} · ${quoteTimeLabel(fxQuery.data.fetchedAt)}`
-    : capabilities.data?.capabilities.fx
+    : fxQuery.isLoading
       ? "正在获取汇率"
-      : "未启用自动汇率";
+      : "汇率暂不可用";
   return (
     <main className="page narrow">
       <PageTitle
@@ -1477,10 +1470,7 @@ export function PortfolioPage() {
           quotes={quoteMap}
           currency={overviewCurrency}
           rates={fxQuery.data?.ratesPerUsd}
-          fxError={
-            Boolean(fxQuery.error) ||
-            capabilities.data?.capabilities.fx === false
-          }
+          fxError={Boolean(fxQuery.error)}
           profiles={exposureQuery.data}
         />
         <section className="sheet portfolio-sheet">
@@ -1554,10 +1544,7 @@ export function PortfolioPage() {
                 values={values.accounts?.[index]}
                 quotes={quoteMap}
                 fx={fxQuery.data}
-                fxError={
-                  Boolean(fxQuery.error) ||
-                  capabilities.data?.capabilities.fx === false
-                }
+                fxError={Boolean(fxQuery.error)}
                 removeAccount={() => removeAccount(index)}
                 canRemove={accountFields.length > 1}
               />
@@ -1769,7 +1756,7 @@ function DividendPanel({
         ? quote.price
         : position.price;
     const converted = convertCurrencyAmount(
-      position.quantity * price,
+      position.quantity * price * (position.contract_multiplier ?? position.contractMultiplier ?? 1),
       position.currency,
       "CNY",
       fx?.ratesPerUsd,
@@ -5186,6 +5173,24 @@ function EntryModal({
                   })}
                 />
               </Field>
+              <Field label="工具类型">
+                <select defaultValue="equity" {...register("instrumentType")}>
+                  <option value="equity">股票 / ETF（乘数 1）</option>
+                  <option value="option">期权（数量为张数）</option>
+                  <option value="fund">基金</option>
+                  <option value="bond">债券</option>
+                  <option value="crypto">加密资产</option>
+                  <option value="other">其他</option>
+                </select>
+              </Field>
+              <Field label="合约乘数（期权必填）">
+                <NumericInput
+                  placeholder="非期权留空，默认 1"
+                  {...register("contractMultiplier", {
+                    setValueAs: optionalNumberFromInput,
+                  })}
+                />
+              </Field>
               <Field label="交割单费用">
                 <NumericInput
                   defaultValue={0}
@@ -5209,7 +5214,7 @@ function EntryModal({
               <div className="form-grid">
                 <Field label="交割单券商">
                   <input
-                    placeholder="例如：财信证券"
+                    placeholder="例如：示例券商"
                     {...register("contractNote.broker")}
                   />
                 </Field>
@@ -5444,6 +5449,8 @@ function DecisionMaintenance({
               executed_at: body.correctedAt,
               price: body.price,
               quantity: body.quantity,
+              instrument_type: body.instrumentType,
+              contract_multiplier: body.contractMultiplier,
               fees: body.fees,
               note: body.summary,
             }
@@ -5561,6 +5568,25 @@ function DecisionMaintenance({
                         <Field label="正确数量">
                           <NumericInput
                             {...register("quantity", {
+                              setValueAs: optionalNumberFromInput,
+                            })}
+                          />
+                        </Field>
+                        <Field label="正确工具类型">
+                          <select defaultValue="" {...register("instrumentType")}>
+                            <option value="">保持原值</option>
+                            <option value="equity">股票 / ETF</option>
+                            <option value="option">期权</option>
+                            <option value="fund">基金</option>
+                            <option value="bond">债券</option>
+                            <option value="crypto">加密资产</option>
+                            <option value="other">其他</option>
+                          </select>
+                        </Field>
+                        <Field label="正确合约乘数">
+                          <NumericInput
+                            placeholder="期权必填"
+                            {...register("contractMultiplier", {
                               setValueAs: optionalNumberFromInput,
                             })}
                           />
@@ -6134,16 +6160,10 @@ function DecisionPortfolioSnapshot({
     ? (portfolio!.currency as CurrencyCode)
     : "CNY";
   const [currency, setCurrency] = useState<CurrencyCode>(initialCurrency);
-  const capabilities = useQuery({
-    queryKey: ["market-capabilities"],
-    queryFn: api.marketCapabilities,
-    staleTime: 30_000,
-  });
   const fxQuery = useQuery({
     queryKey: ["market-fx"],
     queryFn: api.marketFx,
     staleTime: FX_CLIENT_STALE_TIME,
-    enabled: capabilities.data?.capabilities.fx === true,
   });
   if (!portfolio) return <RecordSection title="决策时组合" text={summary} />;
   const allocation = portfolioAllocation(
@@ -6152,7 +6172,7 @@ function DecisionPortfolioSnapshot({
     currency,
     fxQuery.data?.ratesPerUsd,
   );
-  const fxMeta = `快照价格 · ${dateLabel(portfolio.created_at)}${fxQuery.data ? ` · ${fxQuery.data.stale ? "过期缓存" : fxQuery.data.cached ? "本周缓存" : "本周更新"}汇率 · ${quoteSourceLabel(fxQuery.data.source)}` : capabilities.data?.capabilities.fx ? " · 正在获取汇率" : " · 未启用自动汇率"}`;
+  const fxMeta = `快照价格 · ${dateLabel(portfolio.created_at)}${fxQuery.data ? ` · ${fxQuery.data.stale ? "过期缓存" : fxQuery.data.cached ? "本周缓存" : "本周更新"}汇率 · ${quoteSourceLabel(fxQuery.data.source)}` : fxQuery.isLoading ? " · 正在获取汇率" : " · 汇率暂不可用"}`;
   return (
     <section className="decision-portfolio-snapshot">
       <header>
@@ -6174,9 +6194,9 @@ function DecisionPortfolioSnapshot({
         <div className="allocation-empty">
           <h3>暂时无法汇总历史组合</h3>
           <p>
-            {capabilities.data?.capabilities.fx
+            {fxQuery.isLoading
               ? "正在获取不同币种之间的汇率。"
-              : "当前未配置汇率 Provider；可切回快照原币种查看。"}
+              : "汇率服务暂不可用；可切回快照原币种查看。"}
           </p>
         </div>
       ) : allocation.items.length ? (

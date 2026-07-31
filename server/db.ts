@@ -69,7 +69,7 @@ export async function snapshotHistory(db:AppDatabase,owner:string){
     const snapshotAccounts=accounts.filter(account=>account.snapshotId===snapshot.id);
     if(snapshotAccounts.length)for(const account of snapshotAccounts)totalsByCurrency[account.cashCurrency]=(totalsByCurrency[account.cashCurrency]||0)+account.cashValue;
     else totalsByCurrency[snapshot.currency]=(totalsByCurrency[snapshot.currency]||0)+snapshot.cashValue;
-    for(const position of positions.filter(item=>item.snapshotId===snapshot.id))totalsByCurrency[position.currency]=(totalsByCurrency[position.currency]||0)+position.quantity*position.price;
+    for(const position of positions.filter(item=>item.snapshotId===snapshot.id))totalsByCurrency[position.currency]=(totalsByCurrency[position.currency]||0)+position.quantity*position.price*position.contractMultiplier;
     return {id:snapshot.id,createdAt:snapshot.createdAt,source:snapshot.source,totalsByCurrency};
   });
   return [...snapshotItems,...closes.map(close=>({id:close.id,createdAt:close.recordedAt,source:"daily_close",totalsByCurrency:JSON.parse(close.totalsJson) as Record<string,number>}))].sort((left,right)=>left.createdAt.localeCompare(right.createdAt)||left.id.localeCompare(right.id));
@@ -80,13 +80,13 @@ async function hydrateSnapshot(db: AppDatabase, snapshot: typeof schema.portfoli
     db.select().from(schema.snapshotPositions).where(eq(schema.snapshotPositions.snapshotId, snapshot.id)).orderBy(desc(schema.snapshotPositions.weight)).all(),
     db.select().from(schema.snapshotAccounts).where(eq(schema.snapshotAccounts.snapshotId, snapshot.id)).orderBy(schema.snapshotAccounts.name).all(),
   ]);
-  const accounts = storedAccounts.length ? storedAccounts : [{ id: `legacy-${snapshot.id}`, snapshotId: snapshot.id, accountKey: "legacy", name: "原有账户", cashValue: snapshot.cashValue, cashCurrency: snapshot.currency }];
+  const accounts = storedAccounts.length ? storedAccounts : [{ id: `legacy-${snapshot.id}`, snapshotId: snapshot.id, assetAccountId:null,accountKey: "legacy",accountType:"brokerage",institution:"", name: "原有账户", cashValue: snapshot.cashValue, cashCurrency: snapshot.currency }];
   const totalsByCurrency = accounts.reduce<Record<string, number>>((totals, account) => {
     totals[account.cashCurrency] = (totals[account.cashCurrency] || 0) + account.cashValue;
     return totals;
   }, {});
   positions.forEach((position) => {
-    totalsByCurrency[position.currency] = (totalsByCurrency[position.currency] || 0) + position.quantity * position.price;
+    totalsByCurrency[position.currency] = (totalsByCurrency[position.currency] || 0) + position.quantity * position.price * position.contractMultiplier;
   });
   const serializedPositions = positions.map((position) => {
     const account = accounts.find((item) => item.id === position.accountId) || accounts[0];
@@ -94,7 +94,8 @@ async function hydrateSnapshot(db: AppDatabase, snapshot: typeof schema.portfoli
       id: position.id, snapshot_id: position.snapshotId, account_id: position.accountId, account_name: account.name,
       symbol: position.symbol, name: position.name, quantity: position.quantity, price: position.price,
       cost_price: position.costPrice,
-      market_value: position.quantity * position.price, weight: position.weight, currency: position.currency, sector: position.sector,
+      instrument_type:position.instrumentType,contract_multiplier:position.contractMultiplier,
+      market_value: position.quantity * position.price * position.contractMultiplier, weight: position.weight, currency: position.currency, sector: position.sector,
     };
   });
 
@@ -107,7 +108,7 @@ async function hydrateSnapshot(db: AppDatabase, snapshot: typeof schema.portfoli
     source: snapshot.source,
     created_at: snapshot.createdAt,
     totals_by_currency: totalsByCurrency,
-    accounts: accounts.map((account) => ({ id: account.id, account_key: account.accountKey, name: account.name, cash_value: account.cashValue, cash_currency: account.cashCurrency, positions: serializedPositions.filter((position) => position.account_id === account.id || (!position.account_id && account.id === accounts[0].id)) })),
+    accounts: accounts.map((account) => ({ id: account.id, asset_account_id:account.assetAccountId,account_key: account.accountKey,account_type:account.accountType,institution:account.institution,name: account.name, cash_value: account.cashValue, cash_currency: account.cashCurrency, positions: serializedPositions.filter((position) => position.account_id === account.id || (!position.account_id && account.id === accounts[0].id)) })),
     positions: serializedPositions,
   };
 }
@@ -129,14 +130,15 @@ export async function snapshotSummary(db: AppDatabase, snapshotId: string | null
   const accountSections = accounts.map((account) => {
     const accountPositions = positions.filter((item) => item.accountId === account.id || (!item.accountId && account.id === accounts[0].id));
     const lines = accountPositions.map((item) => {
-      const marketValue=item.quantity*item.price;
+      const marketValue=item.quantity*item.price*item.contractMultiplier;
       const cost=item.costPrice==null?"":` · 成本 ${item.costPrice.toLocaleString()} ${item.currency}`;
-      return `- ${item.name}（${item.symbol}）：${item.quantity.toLocaleString()} 股${cost} · 当时价格 ${item.price.toLocaleString()} ${item.currency} · 市值 ${marketValue.toLocaleString()} ${item.currency}`;
+      const unit=item.instrumentType==="option"?"张":"单位";
+      return `- ${item.name}（${item.symbol}）：${item.quantity.toLocaleString()} ${unit}${cost} · 当时价格 ${item.price.toLocaleString()} ${item.currency} · 市值 ${marketValue.toLocaleString()} ${item.currency}`;
     }).join("\n");
     return `### ${account.name}\n${lines || "- 无证券持仓"}\n- 现金：${account.cashValue.toLocaleString()} ${account.cashCurrency}`;
   }).join("\n\n");
   const totals = positions.reduce<Record<string, number>>((result, item) => {
-    result[item.currency] = (result[item.currency] || 0) + item.quantity * item.price;
+    result[item.currency] = (result[item.currency] || 0) + item.quantity * item.price * item.contractMultiplier;
     return result;
   }, {});
   for (const account of accounts) totals[account.cashCurrency] = (totals[account.cashCurrency] || 0) + account.cashValue;

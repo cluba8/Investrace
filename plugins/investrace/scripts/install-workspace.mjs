@@ -9,9 +9,11 @@ const END = "# <<< investrace-mcp workspace installation <<<";
 const args = process.argv.slice(2);
 const workspaceIndex = args.indexOf("--workspace");
 const workspace = resolve(workspaceIndex >= 0 ? args[workspaceIndex + 1] || "" : "");
+const serviceUrlIndex = args.indexOf("--service-url");
+const serviceUrl = normalizedServiceUrl(serviceUrlIndex >= 0 ? args[serviceUrlIndex + 1] : "http://127.0.0.1:8798");
 const uninstall = args.includes("--uninstall");
 if (workspaceIndex < 0 || !workspace || !existsSync(workspace)) {
-  throw new Error("Usage: install-workspace.mjs --workspace /absolute/trusted/workspace [--uninstall]");
+  throw new Error("Usage: install-workspace.mjs --workspace /absolute/trusted/workspace [--service-url http://127.0.0.1:8798] [--uninstall]");
 }
 
 const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -61,6 +63,15 @@ const block = [
   "",
   "[mcp_servers.investrace.tools.investrace_validate]",
   "approval_mode = \"approve\"",
+  "",
+  "[mcp_servers.investrace.tools.investrace_disciplines]",
+  "approval_mode = \"approve\"",
+  "",
+  "[mcp_servers.investrace.tools.investrace_validate_discipline]",
+  "approval_mode = \"approve\"",
+  "",
+  "[mcp_servers.investrace.env]",
+  `INVESTRACE_URL = ${JSON.stringify(serviceUrl)}`,
   END,
 ].join("\n");
 updateConfig(configPath, block);
@@ -73,8 +84,23 @@ process.stdout.write(`${JSON.stringify({
   skillRoot,
   configPath,
   serverPath,
+  serviceUrl,
   scope: "project-only",
 }, null, 2)}\n`);
+
+function normalizedServiceUrl(value) {
+  if (!value) throw new Error("--service-url requires an http:// or https:// URL");
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`Invalid --service-url: ${value}`);
+  }
+  if (!["http:", "https:"].includes(parsed.protocol)) {
+    throw new Error("--service-url requires an http:// or https:// URL");
+  }
+  return parsed.toString().replace(/\/$/, "");
+}
 
 function updateConfig(path, replacement) {
   mkdirSync(dirname(path), { recursive: true });

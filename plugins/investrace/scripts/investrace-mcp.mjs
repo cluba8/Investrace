@@ -26,8 +26,8 @@ input.on("line", async (line) => {
         writeResult(message.id, {
           protocolVersion,
           capabilities: { tools: {} },
-          serverInfo: { name: "investrace", version: "0.1.0" },
-          instructions: "Read context before writes. Tool invocation never substitutes for the specific user confirmation required by each controlled operation.",
+          serverInfo: { name: "investrace", version: "0.3.0" },
+          instructions: "Read context before portfolio advice and price-dependent decisions. Unrelated quote failures do not block separately confirmed non-price metadata or exact historical records. Tool invocation never substitutes for operation-specific user confirmation.",
         });
         break;
       case "ping":
@@ -56,6 +56,7 @@ async function callTool(name, args) {
     ...args,
     ...(args.request ? { request: args.request } : {}),
     ...(name === "investrace_validate" ? { request: { decision: args.decision } } : {}),
+    ...(name === "investrace_validate_discipline" ? { request: args.discipline } : {}),
   };
   const response = await invoke(operation, requestArgs);
   if (!response.ok) {
@@ -95,11 +96,15 @@ function validateArguments(name, args) {
   const requiredIds = {
     investrace_asset_value: "assetId",
     investrace_execute: "decisionId",
+    investrace_correct_execution: "executionId",
     investrace_fail_decision: "decisionId",
     investrace_review_case: "caseId",
     investrace_close_case: "caseId",
     investrace_merge_cases: "caseId",
     investrace_rename_case: "caseId",
+    investrace_transition_discipline: "disciplineId",
+    investrace_link_discipline_evidence: "disciplineId",
+    investrace_assess_discipline: "disciplineId",
   };
   const id = requiredIds[name];
   if (id && (typeof args[id] !== "string" || !args[id].trim())) return `${id} is required`;
@@ -108,7 +113,12 @@ function validateArguments(name, args) {
       ? null
       : "decision must be an object";
   }
-  if (["investrace_context", "investrace_assets_context"].includes(name)) return null;
+  if (name === "investrace_validate_discipline") {
+    return args.discipline && typeof args.discipline === "object" && !Array.isArray(args.discipline)
+      ? null
+      : "discipline must be an object";
+  }
+  if (["investrace_context", "investrace_assets_context", "investrace_disciplines"].includes(name)) return null;
   const request = args.request;
   if (!request || typeof request !== "object" || Array.isArray(request)) return "request must be an object";
   const controlled = {
@@ -116,12 +126,16 @@ function validateArguments(name, args) {
     investrace_remind: "notification",
     investrace_execute: "execution",
     investrace_execute_post_trade: "execution",
+    investrace_correct_execution: "executionCorrection",
     investrace_deposit: "cashDeposit",
     investrace_fail_decision: "failure",
     investrace_review_case: "review",
     investrace_close_case: "closeCase",
     investrace_merge_cases: "mergeCases",
     investrace_rename_case: "renameCase",
+    investrace_save_discipline: "saveDiscipline",
+    investrace_link_discipline_evidence: "linkEvidence",
+    investrace_assess_discipline: "assessment",
   };
   if (name !== "investrace_commit" && typeof request.idempotencyKey !== "string") {
     return "request.idempotencyKey is required";
@@ -132,6 +146,19 @@ function validateArguments(name, args) {
   const confirmation = controlled[name];
   if (confirmation && request.confirmation?.[confirmation] !== true) {
     return `request.confirmation.${confirmation} must be true after the user confirms this exact operation`;
+  }
+  if (name === "investrace_transition_discipline") {
+    const field = request.action === "activate"
+      ? "activate"
+      : request.action === "deprecate"
+        ? "deprecate"
+        : request.action === "supersede"
+          ? "supersede"
+          : null;
+    if (!field) return "request.action must be activate, deprecate, or supersede";
+    if (request.confirmation?.[field] !== true) {
+      return `request.confirmation.${field} must be true after the user confirms this exact status change`;
+    }
   }
   if (name === "investrace_commit") {
     if (typeof request.idempotencyKey !== "string" || request.idempotencyKey.length < 8) {

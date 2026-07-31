@@ -23,11 +23,32 @@ const useKeychain = platform() === "darwin"
 export const routes = {
   context: { method: "GET", path: "/api/agent/v1/context" },
   assets_context: { method: "GET", path: "/api/agent/v1/assets/context" },
+  disciplines: {
+    method: "GET",
+    path: (args) => {
+      const query = new URLSearchParams();
+      for (const key of ["status", "category", "scenario", "instrumentType", "symbol"]) {
+        if (args[key]) query.set(key, String(args[key]));
+      }
+      return `/api/agent/v1/disciplines${query.size ? `?${query}` : ""}`;
+    },
+  },
+  validate_discipline: { method: "POST", path: "/api/agent/v1/disciplines/validate" },
+  save_discipline: {
+    method: (args) => args.disciplineId ? "PUT" : "POST",
+    path: (args) => args.disciplineId
+      ? `/api/agent/v1/disciplines/${encodeURIComponent(args.disciplineId)}`
+      : "/api/agent/v1/disciplines",
+  },
+  transition_discipline: { method: "POST", path: ({ disciplineId }) => `/api/agent/v1/disciplines/${encodeURIComponent(disciplineId)}/transition` },
+  link_discipline_evidence: { method: "POST", path: ({ disciplineId }) => `/api/agent/v1/disciplines/${encodeURIComponent(disciplineId)}/evidence` },
+  assess_discipline: { method: "POST", path: ({ disciplineId }) => `/api/agent/v1/disciplines/${encodeURIComponent(disciplineId)}/assessments` },
   asset_value: { method: "POST", path: ({ assetId }) => `/api/agent/v1/manual-assets/${encodeURIComponent(assetId)}/valuations` },
   validate: { method: "POST", path: "/api/agent/v1/decisions/validate" },
   commit: { method: "POST", path: "/api/agent/v1/decisions" },
   remind: { method: "POST", path: "/api/agent/v1/notifications" },
   execute: { method: "POST", path: ({ decisionId }) => `/api/agent/v1/decisions/${encodeURIComponent(decisionId)}/executions` },
+  correct_execution: { method: "POST", path: ({ executionId }) => `/api/agent/v1/executions/${encodeURIComponent(executionId)}/corrections` },
   execute_post_trade: { method: "POST", path: "/api/agent/v1/executions" },
   deposit: { method: "POST", path: "/api/agent/v1/cash-ledger/deposits" },
   fail_decision: { method: "POST", path: ({ decisionId }) => `/api/agent/v1/decisions/${encodeURIComponent(decisionId)}/fail` },
@@ -41,15 +62,16 @@ export async function invoke(operation, args = {}) {
   const route = routes[operation];
   if (!route) throw new Error(`Unknown Investrace operation: ${operation}`);
   const path = typeof route.path === "function" ? route.path(args) : route.path;
+  const method = typeof route.method === "function" ? route.method(args) : route.method;
   const payload = args.request;
   let token = loadCredential();
   if (!token) token = await pairInteractively();
-  let result = await callApi(route.method, path, payload, token);
+  let result = await callApi(method, path, payload, token);
   if ((result.httpStatus === 401 && result.data?.code === "agent_pairing_required")
     || (result.httpStatus === 403 && result.data?.code === "agent_scope_required")) {
     deleteCredential();
     token = await pairInteractively();
-    result = await callApi(route.method, path, payload, token);
+    result = await callApi(method, path, payload, token);
   }
   return result;
 }

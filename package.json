@@ -30,7 +30,11 @@
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "start:api": "INVESTRACE_PROFILE=production HOST=127.0.0.1 NODE_ENV=production node --env-file-if-exists=.env.local dist/server/index.js",
-    "start:api:lan": "INVESTRACE_PROFILE=production HOST=0.0.0.0 NODE_ENV=production node --env-file-if-exists=.env.local dist/server/index.js"
+    "start:api:lan": "INVESTRACE_PROFILE=production HOST=0.0.0.0 NODE_ENV=production node --env-file-if-exists=.env.local dist/server/index.js",
+    "service:start": "./scripts/service.sh start",
+    "service:stop": "./scripts/service.sh stop",
+    "service:restart": "./scripts/service.sh restart",
+    "service:status": "./scripts/service.sh status"
   },
   "dependencies": {
     "@fastify/static": "^10.1.0",

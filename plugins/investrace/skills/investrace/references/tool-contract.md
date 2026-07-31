@@ -18,11 +18,18 @@ Failures set `isError: true` and add `error.code` and `error.message`. API error
 | --- | --- | --- |
 | `investrace_context` | `{}` | Read-only; enforces quote freshness |
 | `investrace_assets_context` | `{}` | Read-only total-assets context |
+| `investrace_disciplines` | optional status/category/scenario/instrumentType/symbol filters | Read-only discipline query |
+| `investrace_validate_discipline` | `{ discipline }` | Read-only validation; never activates |
+| `investrace_save_discipline` | `{ disciplineId?, request }` | Requires `confirmation.saveDiscipline` |
+| `investrace_transition_discipline` | `{ disciplineId, request }` | Action-specific `confirmation.activate`, `deprecate`, or `supersede` |
+| `investrace_link_discipline_evidence` | `{ disciplineId, request }` | Requires `confirmation.linkEvidence` |
+| `investrace_assess_discipline` | `{ disciplineId, request }` | Requires `confirmation.assessment` |
 | `investrace_validate` | `{ decision }` | Read-only validation |
 | `investrace_commit` | `{ request }` | API `DecisionCommit`; finalized requires `confirmation.finalize` |
 | `investrace_remind` | `{ request }` | Requires `confirmation.notification` |
 | `investrace_execute` | `{ decisionId, request }` | Requires `confirmation.execution` |
 | `investrace_execute_post_trade` | `{ request }` | Requires `confirmation.execution` |
+| `investrace_correct_execution` | `{ executionId, request }` | Requires `confirmation.executionCorrection`; append-only, latest execution only |
 | `investrace_deposit` | `{ request }` | Requires `confirmation.cashDeposit` |
 | `investrace_asset_value` | `{ assetId, request }` | Requires `confirmation.record` |
 | `investrace_fail_decision` | `{ decisionId, request }` | Requires `confirmation.failure` |
@@ -32,6 +39,19 @@ Failures set `isError: true` and add `error.code` and `error.message`. API error
 | `investrace_rename_case` | `{ caseId, request }` | Requires `confirmation.renameCase` |
 
 The `request` object is the corresponding body in the bundled Agent API contract. The Investrace service remains authoritative for full schema, scope, confirmation, readiness, case-lifecycle, and idempotency validation.
+
+Discipline writes are append/version oriented: editing creates a new version, deprecation and supersession preserve history, and no hard-delete tool exists. Assessments must link an exact decision or review and use `compliant`, `violated`, or `not_applicable`; accepted writes are labeled `human_confirmed`.
+
+## Quote-freshness matrix
+
+| Class | Operations | Rule when context is `partial`/`unavailable` |
+| --- | --- | --- |
+| Current-price dependent | Portfolio advice; decision validate/commit when based on current prices, weights, or live price triggers | Stop. Refresh quotes or explicitly establish `not_applicable`; never present fallback prices as current. |
+| Exact historical records | Execution, post-trade execution, execution correction | May proceed from user-confirmed broker facts without a live quote. Exact price, account, side, quantity, instrument type, multiplier, fees, and time remain mandatory. |
+| Non-price metadata | Discipline validate/save/transition/evidence/assessment; case review/close/merge/rename; fail decision; scheduled reminder | May proceed after operation-specific confirmation and idempotency checks. Quote failure is unrelated and must remain visible if context was read. |
+| Exact ledger/manual values | Cash deposit; manual asset valuation | May proceed after operation-specific confirmation. A manual value is never labeled a real-time quote. |
+
+For options, `quantity` is the number of contracts and `contractMultiplier` is a positive integer explicitly supplied for option records. Gross principal and market value are `price × quantity × contractMultiplier`; fees are separate. Legacy equity/ETF/cash records default to multiplier 1.
 
 ## Stable configuration
 
