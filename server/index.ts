@@ -2319,6 +2319,7 @@ async function correctExecution(
   }
   const correctedRole=input.correctedExecution.lifecycleRole??execution.lifecycleRole??(input.correctedExecution.side==="buy"?"entry":"exit");
   const correctedEffect=derivePositionEffect(before,input.correctedExecution.accountKey!,executionDecision.symbol,input.correctedExecution);
+  if(input.correctedExecution.positionEffect&&input.correctedExecution.positionEffect!==correctedEffect)throw new ExecutionWriteError(`更正声明的持仓影响 ${input.correctedExecution.positionEffect} 与重算结果 ${correctedEffect} 不一致`,409,"position_effect_mismatch");
   validateLifecycle(correctedRole as ExecutionLifecycleRole,correctedEffect,input.correctedExecution);
   await validateExecutionPlanSource(db,decision,selectedLeg,correctedRole as ExecutionLifecycleRole,input.correctedExecution.planSource);
   const replayPlan=await buildExecutionReplayPlan(db,owner,execution,input.correctedExecution,current,before);
@@ -2384,7 +2385,7 @@ function executionInputFromStoredExecution(row:typeof schema.executions.$inferSe
 function executeReplayPlan(plan:ExecutionReplayPlan,createdAt:string){
   let snapshot=plan.base;let portfolio:PortfolioInput|null=null;const steps:Array<{executionId:string;sequence:number;beforeSnapshotId:string;afterSnapshotId:string;createdAt:string;portfolio:PortfolioInput;settlement:ExecutionSettlement;effectiveData:Record<string,unknown>}>=[];
   for(const [index,item] of plan.steps.entries()){
-    const effect=derivePositionEffect(snapshot,item.input.accountKey!,item.decision.symbol,item.input);validateLifecycle(item.role,effect,item.input);
+    const effect=derivePositionEffect(snapshot,item.input.accountKey!,item.decision.symbol,item.input);if(item.input.positionEffect&&item.input.positionEffect!==effect)throw new ExecutionWriteError(`重放成交 ${item.executionId} 的持仓影响 ${item.input.positionEffect} 与重算结果 ${effect} 不一致`,409,"position_effect_mismatch");validateLifecycle(item.role,effect,item.input);
     let result:{portfolio:PortfolioInput;settlement:ExecutionSettlement};try{result=portfolioAfterExecution(snapshot,item.decision,item.input);}catch(error){if(error instanceof PortfolioExecutionError)throw new ExecutionWriteError(`重放成交 ${item.executionId} 失败：${error.message}`,409,"execution_replay_execution_conflict");throw error;}
     portfolio=index===plan.steps.length-1?overlayCurrentPrices(result.portfolio,plan.currentInput):result.portfolio;const afterSnapshotId=crypto.randomUUID();const stepCreatedAt=new Date(Date.parse(createdAt)+index).toISOString();
     const effectiveData={decision_leg_id:item.input.decisionLegId||null,account_key:item.input.accountKey,side:item.input.side,lifecycle_role:item.role,position_effect:effect,plan_source:item.input.planSource||null,executed_at:item.input.executedAt,price:item.input.price,quantity:item.input.quantity,instrument_type:item.input.instrumentType,contract_multiplier:item.input.contractMultiplier,fees:item.input.fees,quote_currency:result.settlement.quoteCurrency,settlement_currency:result.settlement.settlementCurrency,settlement_amount:result.settlement.cashPrincipal,settlement_fx_rate:result.settlement.settlementFxRate,fees_currency:result.settlement.feesCurrency,note:item.input.note};
