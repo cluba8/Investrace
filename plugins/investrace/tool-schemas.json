@@ -137,7 +137,7 @@
     {
       "name": "investrace_execute",
       "title": "Record a decision-linked execution",
-      "description": "Record an immutable trade execution against one exact finalized decision after separate execution confirmation. Requires decisionId, idempotencyKey, and confirmation.execution=true.",
+      "description": "Record an immutable trade execution against one exact finalized decision after separate execution confirmation. Plan sources are validated for ID, ownership, exact version, and lifecycle compatibility. Multi-Leg progress is returned per Leg without cross-instrument netting. Requires decisionId, idempotencyKey, and confirmation.execution=true.",
       "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "decisionId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["decisionId", "request"], "additionalProperties": false } } },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
     },
@@ -152,6 +152,14 @@
       "name": "investrace_correct_execution",
       "title": "Append an audited execution correction",
       "description": "Append a correction for the latest execution and recompute its derived snapshot without overwriting the original row. Requires executionId, a distinct idempotencyKey, and confirmation.executionCorrection=true for the exact corrected execution.",
+      "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "executionId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["executionId", "request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_attribute_execution",
+      "title": "Append an execution lifecycle attribution",
+      "description": "Append an audited effective Decision, Leg, Case, lifecycleRole, positionEffect and optional server-validated plan source without rewriting the original execution. Plan IDs, ownership, exact versions, and lifecycle compatibility are checked. Requires executionId, a distinct idempotencyKey, and confirmation.executionAttribution=true.",
+      "_meta": { "investrace/quoteFreshness": "not_required" },
       "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "executionId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["executionId", "request"], "additionalProperties": false } } },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
     },

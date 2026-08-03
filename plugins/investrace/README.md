@@ -1,6 +1,6 @@
 # Investrace MCP plugin
 
-Version 0.3.0 exposes 21 native tools and adds structured option contract units, append-only execution correction, and operation-level quote-freshness policy. Option quantity is contracts and requires an explicit multiplier.
+Version 0.4.0 exposes 22 native tools. It keeps structured option contract units and operation-level quote-freshness policy, and adds explicit execution lifecycle roles, server-derived position effects, unambiguous post-trade case selection, and append-only attribution. Option quantity is contracts and requires an explicit multiplier.
 
 This directory is the versioned, self-contained consumer artifact. It is independent of the Investrace source checkout and caller working directory after installation.
 
@@ -27,6 +27,8 @@ Do not rely on an isolated command snippet without first selecting the correct s
 - Discipline scope: `investrace_context` includes only compact active summaries. Use `investrace_disciplines` for scenario/instrument filters; every discipline mutation remains confirmation- and idempotency-gated.
 - Freshness scope: `quote_freshness_required` prevents treating fallback quotes as current; it does not block separately confirmed discipline metadata, case lifecycle, exact historical execution/correction, deposit, or manual-valuation records.
 - Execution units: option `quantity` is contracts and requires explicit `instrumentType: option` plus `contractMultiplier`. `investrace_correct_execution` appends an audited correction for the latest execution and never overwrites the original row.
+- Execution lifecycle: one Decision may contain multiple entry, partial/full exit, hedge, adjustment, and roll executions. Broker `side`, lifecycle purpose, and server-derived position effect are separate fields. `investrace_attribute_execution` appends a confirmed effective Decision/Leg/Case attribution without rewriting the original execution.
+- Progress and plan integrity: multi-Leg quantities are returned in `executionProgress.byLeg` and are never netted across instruments; hedge/adjustment remain separate from entry/exit. Every plan source is checked for entity ownership, exact version, and lifecycle compatibility.
 
 ## Development diagnostics
 

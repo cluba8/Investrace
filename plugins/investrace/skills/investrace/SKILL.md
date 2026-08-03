@@ -34,8 +34,10 @@ Read `references/tool-contract.md` before a mutation.
 
 - A finalized decision requires explicit finalization authority and `confirmation.finalize: true`. Drafts do not.
 - A reminder requires an explicit reminder request and `confirmation.notification: true`.
-- A trade execution requires confirmation of the exact decision, leg, account, side, time, price, quantity (contracts for options), `instrumentType`, `contractMultiplier`, fees, and settlement fields, then `confirmation.execution: true`.
+- A trade execution requires confirmation of the exact decision, leg, account, broker `side`, lifecycle role, server-derived position effect, time, price, quantity (contracts for options), `instrumentType`, `contractMultiplier`, fees, plan source, and settlement fields, then `confirmation.execution: true`. One Decision may hold many entries, exits, hedges, adjustments, and the two sides of a roll.
 - An execution correction requires separate confirmation of the original execution ID, complete corrected execution, and reason, then `confirmation.executionCorrection: true`. It appends audit history and can only safely recompute the latest execution.
+- Historical reassignment requires separate confirmation of the original execution and effective Decision/Leg/Case, role, effect, plan source, and reason, then `confirmation.executionAttribution: true`. It appends attribution and never rewrites the broker execution.
+- Treat multi-Leg `executionProgress.byLeg` as authoritative. Never net quantities across symbols or contract units, and do not label hedge/adjustment quantities as entry/exit. Plan source IDs, versions, ownership, and lifecycle compatibility are server-validated.
 - A cash deposit requires confirmation of the exact account, amount, currency, and timestamp, then `confirmation.cashDeposit: true`.
 - A manual asset valuation requires confirmation of value, currency, and as-of time, then `confirmation.record: true`.
 - Failure, review, close, merge, and rename operations each require separate authority and their matching confirmation field.

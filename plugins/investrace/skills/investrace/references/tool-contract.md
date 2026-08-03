@@ -30,6 +30,7 @@ Failures set `isError: true` and add `error.code` and `error.message`. API error
 | `investrace_execute` | `{ decisionId, request }` | Requires `confirmation.execution` |
 | `investrace_execute_post_trade` | `{ request }` | Requires `confirmation.execution` |
 | `investrace_correct_execution` | `{ executionId, request }` | Requires `confirmation.executionCorrection`; append-only, latest execution only |
+| `investrace_attribute_execution` | `{ executionId, request }` | Requires `confirmation.executionAttribution`; append-only effective Decision/Leg/Case and lifecycle attribution |
 | `investrace_deposit` | `{ request }` | Requires `confirmation.cashDeposit` |
 | `investrace_asset_value` | `{ assetId, request }` | Requires `confirmation.record` |
 | `investrace_fail_decision` | `{ decisionId, request }` | Requires `confirmation.failure` |
@@ -52,6 +53,10 @@ Discipline writes are append/version oriented: editing creates a new version, de
 | Exact ledger/manual values | Cash deposit; manual asset valuation | May proceed after operation-specific confirmation. A manual value is never labeled a real-time quote. |
 
 For options, `quantity` is the number of contracts and `contractMultiplier` is a positive integer explicitly supplied for option records. Gross principal and market value are `price × quantity × contractMultiplier`; fees are separate. Legacy equity/ETF/cash records default to multiplier 1.
+
+Execution `side` is the immutable broker fact. `lifecycleRole` is `entry`, `exit`, `hedge`, or `adjustment`; `positionEffect` is derived as `open`, `increase`, `reduce`, or `close`. A sell exit may explicitly reference the original buy leg. A roll uses an exit on the old leg plus an entry on the new leg, both with a `roll` plan source. Post-trade capture accepts an explicit `caseId`; without it, multiple active matching cases fail with `case_selection_required` instead of choosing one.
+
+Plan sources are server-validated references: `decision_plan` points to the current Decision/Leg at version 1; `stop_loss` to that Decision's enabled stop-loss and an exit; `exit_plan` to existing exit content and an exit; `amendment` to an existing amendment row/exact version; and `roll` to a version-1 multi-Leg rotation with a source-exit or destination-entry Leg. Forged IDs, versions, ownership, or incompatible roles fail with `execution_plan_source_*` codes. Multi-Leg progress is returned in `executionProgress.byLeg`; Decision-level quantity scalars are null because different instruments and contract units cannot be netted. Hedge and adjustment quantities are separate from entry/exit.
 
 ## Stable configuration
 

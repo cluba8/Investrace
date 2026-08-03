@@ -1,6 +1,6 @@
 # Investrace 新用户端到端安装指南
 
-0.3.0 插件提供 21 个工具。行情新鲜度阻止依赖当前价格的建议与决策，不阻止另行确认的纪律草稿等非价格元数据；期权成交必须填写 `instrumentType: option` 和正整数 `contractMultiplier`。
+0.4.0 插件提供 22 个工具。行情新鲜度阻止依赖当前价格的建议与决策，不阻止另行确认的纪律草稿等非价格元数据；期权成交必须填写 `instrumentType: option` 和正整数 `contractMultiplier`。同一 Decision 可记录多次建仓、部分/全部平仓、套保、调整和展期成交；`side`、`lifecycleRole` 与服务端派生的 `positionEffect` 分别表达券商事实、生命周期目的和持仓影响。
 
 这是服务启动、workspace-scoped MCP 安装、首次授权和验证的唯一权威流程。根 README 和插件 README 中的摘要均以本文为准。
 

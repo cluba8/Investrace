@@ -58,6 +58,35 @@ test("workspace install is isolated and context works from an arbitrary cwd with
       });
       return;
     }
+    if (request.method === "POST" && request.url === "/api/agent/v1/executions/execution-1/attributions") {
+      const chunks = [];
+      request.on("data", (chunk) => chunks.push(chunk));
+      request.on("end", () => {
+        const payload = JSON.parse(Buffer.concat(chunks).toString());
+        response.writeHead(201, { "content-type": "application/json" });
+        response.end(JSON.stringify({ id: "attribution-1", executionId: "execution-1", request: payload }));
+      });
+      return;
+    }
+    if (request.method === "POST" && request.url === "/api/agent/v1/decisions/decision-1/executions") {
+      response.writeHead(201, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        id: "execution-2",
+        decisionId: "decision-1",
+        executionProgress: {
+          scope: "per_leg",
+          comparable: false,
+          grossEntryQuantity: null,
+          grossExitQuantity: null,
+          openQuantity: null,
+          byLeg: [
+            { decisionLegId: "old-leg", symbol: "OLD", grossEntryQuantity: 0, grossExitQuantity: 10, openQuantity: 0 },
+            { decisionLegId: "new-leg", symbol: "NEW", grossEntryQuantity: 2, grossExitQuantity: 0, openQuantity: 2 },
+          ],
+        },
+      }));
+      return;
+    }
     response.writeHead(404, { "content-type": "application/json" });
     response.end(JSON.stringify({ code: "not_found", error: "not found" }));
   });
@@ -105,14 +134,15 @@ test("workspace install is isolated and context works from an arbitrary cwd with
     clientInfo: { name: "test", version: "1.0.0" },
   });
   assert.equal(initialized.serverInfo.name, "investrace");
-  assert.equal(initialized.serverInfo.version, "0.3.0");
+  assert.equal(initialized.serverInfo.version, "0.4.0");
   const list = await rpc("tools/list", {});
-  assert.equal(list.tools.length, 21);
+  assert.equal(list.tools.length, 22);
   assert.ok(list.tools.some((tool) => tool.name === "investrace_context"));
   assert.ok(list.tools.some((tool) => tool.name === "investrace_execute"));
   assert.ok(list.tools.some((tool) => tool.name === "investrace_disciplines"));
   assert.ok(list.tools.some((tool) => tool.name === "investrace_assess_discipline"));
   assert.ok(list.tools.some((tool) => tool.name === "investrace_correct_execution"));
+  assert.ok(list.tools.some((tool) => tool.name === "investrace_attribute_execution"));
 
   const context = await rpc("tools/call", { name: "investrace_context", arguments: {} });
   assert.equal(context.isError, undefined);
@@ -173,6 +203,19 @@ test("workspace install is isolated and context works from an arbitrary cwd with
   });
   assert.equal(corrected.structuredContent.data.id, "correction-1");
 
+  const attributionCallsBefore = apiCalls;
+  const rejectedAttribution = await rpc("tools/call", {
+    name: "investrace_attribute_execution",
+    arguments: { executionId: "execution-1", request: { idempotencyKey: "attribution-key-1", confirmation: { executionAttribution: false }, attribution: {} } },
+  });
+  assert.equal(rejectedAttribution.isError, true);
+  assert.equal(apiCalls, attributionCallsBefore);
+  const attributed = await rpc("tools/call", {
+    name: "investrace_attribute_execution",
+    arguments: { executionId: "execution-1", request: { idempotencyKey: "attribution-key-2", confirmation: { executionAttribution: true }, attribution: { effectiveDecisionId: "decision-1", lifecycleRole: "exit", positionEffect: "close", reason: "fixture" } } },
+  });
+  assert.equal(attributed.structuredContent.data.id, "attribution-1");
+
   for (const [name, request] of [
     ["investrace_transition_discipline", {
       idempotencyKey: "discipline-transition-1",
@@ -212,6 +255,16 @@ test("workspace install is isolated and context works from an arbitrary cwd with
   assert.equal(rejectedWrite.isError, true);
   assert.equal(rejectedWrite.structuredContent.error.code, "invalid_arguments");
   assert.equal(apiCalls, callsBeforePreflight);
+  const executed = await rpc("tools/call", {
+    name: "investrace_execute",
+    arguments: {
+      decisionId: "decision-1",
+      request: { idempotencyKey: "execute-multi-leg", confirmation: { execution: true }, execution: { decisionLegId: "new-leg" } },
+    },
+  });
+  assert.equal(executed.structuredContent.data.executionProgress.scope, "per_leg");
+  assert.equal(executed.structuredContent.data.executionProgress.openQuantity, null);
+  assert.deepEqual(executed.structuredContent.data.executionProgress.byLeg.map((item) => [item.symbol, item.openQuantity]), [["OLD", 0], ["NEW", 2]]);
 
   child.kill();
   await new Promise((resolveExit) => child.once("exit", resolveExit));

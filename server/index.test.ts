@@ -580,14 +580,58 @@ describe("Investrace API", () => {
     expect(exported.corrections).toEqual(expect.arrayContaining([expect.objectContaining({recordId:executionId})]));
   });
 
-  it("requires option multiplier and rejects a trade whose side contradicts its decision leg",async()=>{
+  it("requires option multiplier and rejects a lifecycle role that contradicts the derived position effect",async()=>{
     const app=await agentTestApp();
     await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"broker",name:"券商",cashValue:1000,cashCurrency:"CNY",positions:[{symbol:"EXAMPLE",name:"示例",quantity:1,price:100,currency:"CNY"}]}]}});
     const missing=await app.inject({method:"POST",url:"/api/agent/v1/executions",headers:agentHeaders,payload:{idempotencyKey:"option-missing-multiplier",confirmation:{execution:true},trade:{symbol:"OPT",execution:{accountKey:"broker",side:"buy",executedAt:"2026-07-31T09:30:00+08:00",price:1,quantity:1,instrumentType:"option",fees:0}}}});expect(missing.statusCode).toBe(400);
     const sellDecision=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,action:"sell",targetWeight:0,nextReviewAt:null,planPriceMin:90,planPriceMax:105,planQuantity:1,symbol:"EXAMPLE"}});await app.inject({method:"POST",url:`/api/decisions/${sellDecision.json().id}/finalize`});
     const legId=(await app.inject({method:"GET",url:`/api/decisions/${sellDecision.json().id}`})).json().legs[0].id;
-    const mismatch=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${sellDecision.json().id}/executions`,headers:agentHeaders,payload:{idempotencyKey:"decision-side-mismatch",confirmation:{execution:true},execution:{decisionLegId:legId,accountKey:"broker",side:"buy",executedAt:"2026-07-31T10:00:00+08:00",price:100,quantity:1,fees:0}}});
-    expect(mismatch.statusCode).toBe(409);expect(mismatch.json()).toMatchObject({code:"decision_leg_side_mismatch"});
+    const mismatch=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${sellDecision.json().id}/executions`,headers:agentHeaders,payload:{idempotencyKey:"decision-side-mismatch",confirmation:{execution:true},execution:{decisionLegId:legId,accountKey:"broker",side:"buy",lifecycleRole:"exit",executedAt:"2026-07-31T10:00:00+08:00",price:100,quantity:1,fees:0}}});
+    expect(mismatch.statusCode).toBe(409);expect(mismatch.json()).toMatchObject({code:"execution_lifecycle_mismatch"});
+  });
+
+  it("keeps entry, partial exit, full exit and re-entry on one explicit decision leg with signed lifecycle progress",async()=>{
+    const app=await agentTestApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:1000,cashCurrency:"USD",positions:[]}]}});
+    const created=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,planPriceMin:9,planPriceMax:11,planQuantity:10,stopLossPlan:{enabled:true,threshold:8,actionText:"退出",startsOn:"2026-07-14",expiresOn:null,emailNotification:false}}});const decisionId=created.json().id;
+    await app.inject({method:"POST",url:`/api/decisions/${decisionId}/finalize`});const legId=(await app.inject({method:"GET",url:`/api/decisions/${decisionId}`})).json().legs[0].id;
+    const execute=async(idempotencyKey:string,execution:Record<string,unknown>)=>app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload:{idempotencyKey,confirmation:{execution:true},execution:{decisionLegId:legId,accountKey:"broker",instrumentType:"equity",contractMultiplier:1,fees:0,...execution}}});
+    const opened=await execute("lifecycle-entry-open",{side:"buy",lifecycleRole:"entry",positionEffect:"open",executedAt:"2026-07-14T09:30:00Z",price:10,quantity:4});
+    const increased=await execute("lifecycle-entry-increase",{side:"buy",lifecycleRole:"entry",positionEffect:"increase",executedAt:"2026-07-14T09:31:00Z",price:10,quantity:6});
+    const reduced=await execute("lifecycle-exit-reduce",{side:"sell",lifecycleRole:"exit",positionEffect:"reduce",planSource:{type:"exit_plan",id:legId,version:1},executedAt:"2026-07-14T10:00:00Z",price:11,quantity:3});
+    const closed=await execute("lifecycle-exit-close",{side:"sell",lifecycleRole:"exit",positionEffect:"close",planSource:{type:"stop_loss",id:decisionId,version:1},executedAt:"2026-07-14T10:01:00Z",price:11,quantity:7});
+    expect([opened.statusCode,increased.statusCode,reduced.statusCode,closed.statusCode]).toEqual([201,201,201,201]);
+    expect(closed.json().executionProgress).toMatchObject({grossEntryQuantity:10,grossExitQuantity:10,openQuantity:0,entryCompletionPercent:100,exitCompletionPercent:100});
+    const reentered=await execute("lifecycle-adjustment-reopen",{side:"buy",lifecycleRole:"adjustment",positionEffect:"open",executedAt:"2026-07-14T10:02:00Z",price:9,quantity:2});
+    expect(reentered.statusCode,reentered.body).toBe(201);expect(reentered.json().execution).toMatchObject({lifecycleRole:"adjustment",positionEffect:"open"});
+    const detail=(await app.inject({method:"GET",url:`/api/decisions/${decisionId}`})).json();
+    expect(detail.executions).toHaveLength(5);expect(detail.executionProgress).toMatchObject({grossEntryQuantity:10,grossExitQuantity:10,openQuantity:2,adjustmentBuyQuantity:2,entryCompletionPercent:100});expect(detail.executionAttributions).toHaveLength(5);
+    const fakeSource=await execute("lifecycle-fake-source",{side:"buy",lifecycleRole:"adjustment",executedAt:"2026-07-14T10:03:00Z",price:9,quantity:1,planSource:{type:"decision_plan",id:"not-a-real-source",version:1}});expect(fakeSource.statusCode).toBe(409);expect(fakeSource.json()).toMatchObject({code:"execution_plan_source_not_found"});
+    const badVersion=await execute("lifecycle-bad-source-version",{side:"sell",lifecycleRole:"exit",executedAt:"2026-07-14T10:04:00Z",price:9,quantity:1,planSource:{type:"stop_loss",id:decisionId,version:2}});expect(badVersion.statusCode).toBe(409);expect(badVersion.json()).toMatchObject({code:"execution_plan_source_version_mismatch"});
+    const fakeExit=await execute("lifecycle-fake-exit-source",{side:"sell",lifecycleRole:"exit",executedAt:"2026-07-14T10:05:00Z",price:9,quantity:1,planSource:{type:"exit_plan",id:"missing-exit-plan",version:1}});expect(fakeExit.statusCode).toBe(409);expect(fakeExit.json()).toMatchObject({code:"execution_plan_source_not_found"});
+    const fakeAmendment=await execute("lifecycle-fake-amendment",{side:"buy",lifecycleRole:"adjustment",executedAt:"2026-07-14T10:06:00Z",price:9,quantity:1,planSource:{type:"amendment",id:"missing-amendment",version:1}});expect(fakeAmendment.statusCode).toBe(409);expect(fakeAmendment.json()).toMatchObject({code:"execution_plan_source_not_found"});
+  });
+
+  it("validates explicit post-trade case selection and rejects duplicate active-case ambiguity",async()=>{
+    const app=await agentTestApp();await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:1000,cashCurrency:"USD",positions:[]}]}});
+    const first=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,symbol:"DUP",company:"Duplicate",planQuantity:1}});const firstCase=(await app.inject({method:"GET",url:`/api/decisions/${first.json().id}`})).json().case_id;
+    const second=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,symbol:"DUP",company:"Duplicate",planQuantity:1}});const secondCase=(await app.inject({method:"GET",url:`/api/decisions/${second.json().id}`})).json().case_id;
+    const base={confirmation:{execution:true},trade:{company:"Duplicate",symbol:"DUP",execution:{accountKey:"broker",side:"buy",lifecycleRole:"entry",executedAt:"2026-07-22T09:31:00Z",price:10,quantity:1,fees:0}}};
+    const ambiguous=await app.inject({method:"POST",url:"/api/agent/v1/executions",headers:agentHeaders,payload:{...base,idempotencyKey:"post-trade-ambiguous"}});expect(ambiguous.statusCode).toBe(409);expect(ambiguous.json()).toMatchObject({code:"case_selection_required"});
+    const explicit=await app.inject({method:"POST",url:"/api/agent/v1/executions",headers:agentHeaders,payload:{...base,idempotencyKey:"post-trade-explicit",trade:{...base.trade,caseId:firstCase}}});expect(explicit.statusCode,explicit.body).toBe(201);expect((await app.inject({method:"GET",url:`/api/decisions/${explicit.json().decisionId}`})).json().case_id).toBe(firstCase);
+    const wrong=await app.inject({method:"POST",url:"/api/agent/v1/executions",headers:agentHeaders,payload:{...base,idempotencyKey:"post-trade-wrong-case",trade:{...base.trade,symbol:"OTHER",caseId:secondCase}}});expect(wrong.statusCode).toBe(409);expect(wrong.json()).toMatchObject({code:"case_symbol_mismatch"});
+  });
+
+  it("appends an idempotent execution attribution without rewriting the original execution",async()=>{
+    const app=await agentTestApp();await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:1000,cashCurrency:"USD",positions:[]}]}});
+    const created=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,planQuantity:1}});const decisionId=created.json().id;await app.inject({method:"POST",url:`/api/decisions/${decisionId}/finalize`});const detail=(await app.inject({method:"GET",url:`/api/decisions/${decisionId}`})).json();const legId=detail.legs[0].id;
+    const recorded=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${decisionId}/executions`,headers:agentHeaders,payload:{idempotencyKey:"attribution-seed",confirmation:{execution:true},execution:{decisionLegId:legId,accountKey:"broker",side:"buy",lifecycleRole:"entry",executedAt:"2026-07-14T09:30:00Z",price:10,quantity:1,fees:0}}});
+    const invalidSource={idempotencyKey:"attribution-invalid-source",confirmation:{executionAttribution:true},attribution:{effectiveDecisionId:decisionId,effectiveDecisionLegId:legId,effectiveCaseId:detail.case_id,lifecycleRole:"adjustment",positionEffect:"open",planSource:{type:"amendment",id:"forged-amendment",version:7},reason:"伪造来源"}};
+    const rejected=await app.inject({method:"POST",url:`/api/agent/v1/executions/${recorded.json().id}/attributions`,headers:agentHeaders,payload:invalidSource});expect(rejected.statusCode).toBe(409);expect(rejected.json()).toMatchObject({code:"execution_plan_source_not_found"});
+    const payload={idempotencyKey:"attribution-append",confirmation:{executionAttribution:true},attribution:{effectiveDecisionId:decisionId,effectiveDecisionLegId:legId,effectiveCaseId:detail.case_id,lifecycleRole:"adjustment",positionEffect:"open",reason:"归一测试"}};
+    const attributed=await app.inject({method:"POST",url:`/api/agent/v1/executions/${recorded.json().id}/attributions`,headers:agentHeaders,payload});expect(attributed.statusCode,attributed.body).toBe(201);
+    const replay=await app.inject({method:"POST",url:`/api/agent/v1/executions/${recorded.json().id}/attributions`,headers:agentHeaders,payload});expect(replay.statusCode).toBe(200);expect(replay.json()).toMatchObject({id:attributed.json().id,replayed:true});
+    const exported=(await app.inject({method:"GET",url:"/api/export"})).json();expect(exported.executions.find((item:{id:string})=>item.id===recorded.json().id)).toMatchObject({decisionId,lifecycleRole:"entry"});expect(exported.executionAttributions.filter((item:{executionId:string})=>item.executionId===recorded.json().id)).toHaveLength(2);
   });
 
   it("records a trade before its decision rationale and keeps the later rationale audit-labeled",async()=>{
@@ -613,7 +657,7 @@ describe("Investrace API", () => {
   });
 
   it("keeps a DRAM to Micron rotation in one active multi-instrument case with leg-specific executions",async()=>{
-    const app=await testApp();
+    const app=await agentTestApp();
     await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:100,cashCurrency:"USD",positions:[{symbol:"DRAM",name:"DRAM ETF",quantity:10,costPrice:18,price:20,currency:"USD"}]}]}});
     const rotation={...completeDecision,caseTitle:"存储周期：DRAM ETF 换仓美光",caseType:"rotation",company:"DRAM ETF",symbol:"DRAM",action:"sell",targetWeight:0,nextReviewAt:"2026-10-14",planPriceMin:19,planPriceMax:21,planQuantity:10,legs:[{company:"DRAM ETF",symbol:"DRAM",action:"sell",targetWeight:0,planPriceMin:19,planPriceMax:21,planQuantity:10,executionDeadline:"2026-07-24",cancelConditions:"换仓逻辑失效",role:"source"},{company:"Micron Technology",symbol:"MU",action:"buy",targetWeight:20,planPriceMin:95,planPriceMax:105,planQuantity:2,executionDeadline:"2026-07-24",cancelConditions:"美光估值超出上限",role:"destination"}]};
     const created=await app.inject({method:"POST",url:"/api/decisions",payload:rotation});expect(created.statusCode).toBe(201);
@@ -621,12 +665,22 @@ describe("Investrace API", () => {
     expect(draftDetail.legs).toHaveLength(2);expect(draftDetail.investmentCase).toMatchObject({title:"存储周期：DRAM ETF 换仓美光",caseType:"rotation",instruments:[{symbol:"DRAM",role:"source"},{symbol:"MU",role:"destination"}]});
     expect((await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/finalize`})).statusCode).toBe(200);
     const [source,destination]=draftDetail.legs;
-    const sold=await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/executions`,payload:{decisionLegId:source.id,accountKey:"broker",side:"sell",executedAt:"2026-07-22T10:00:00+08:00",price:20,quantity:10,fees:0,note:"卖出来源腿"}});expect(sold.statusCode).toBe(201);
+    const forgedRoll=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${created.json().id}/executions`,headers:agentHeaders,payload:{idempotencyKey:"forged-roll-source",confirmation:{execution:true},execution:{decisionLegId:source.id,accountKey:"broker",side:"sell",lifecycleRole:"exit",positionEffect:"close",planSource:{type:"roll",id:"forged-roll",version:1},executedAt:"2026-07-22T09:59:00+08:00",price:20,quantity:10,fees:0,note:"伪造展期来源"}}});expect(forgedRoll.statusCode).toBe(409);expect(forgedRoll.json()).toMatchObject({code:"execution_plan_source_not_found"});
+    const sold=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${created.json().id}/executions`,headers:agentHeaders,payload:{idempotencyKey:"valid-roll-source-exit",confirmation:{execution:true},execution:{decisionLegId:source.id,accountKey:"broker",side:"sell",lifecycleRole:"exit",positionEffect:"close",planSource:{type:"roll",id:created.json().id,version:1},executedAt:"2026-07-22T10:00:00+08:00",price:20,quantity:10,fees:0,note:"卖出来源腿"}}});expect(sold.statusCode).toBe(201);
     const afterSell=(await app.inject({method:"GET",url:`/api/investment-cases/${draftDetail.investmentCase.id}`})).json();expect(afterSell.investmentCase.status).toBe("active");
     expect((await app.inject({method:"GET",url:"/api/bootstrap"})).json().actionQueue).toContainEqual(expect.objectContaining({decisionId:created.json().id,type:"execution",progress:50}));
-    const bought=await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/executions`,payload:{decisionLegId:destination.id,accountKey:"broker",side:"buy",executedAt:"2026-07-22T10:05:00+08:00",price:100,quantity:2,fees:0,note:"买入去向腿"}});expect(bought.statusCode).toBe(201);
-    const detail=(await app.inject({method:"GET",url:`/api/decisions/${created.json().id}`})).json();expect(detail.executions).toEqual(expect.arrayContaining([expect.objectContaining({decision_leg_id:source.id}),expect.objectContaining({decision_leg_id:destination.id})]));
+    const bought=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${created.json().id}/executions`,headers:agentHeaders,payload:{idempotencyKey:"valid-roll-source-entry",confirmation:{execution:true},execution:{decisionLegId:destination.id,accountKey:"broker",side:"buy",lifecycleRole:"entry",positionEffect:"open",planSource:{type:"roll",id:created.json().id,version:1},executedAt:"2026-07-22T10:05:00+08:00",price:100,quantity:2,fees:0,note:"买入去向腿"}}});expect(bought.statusCode).toBe(201);expect(bought.json().executionProgress).toMatchObject({scope:"per_leg",comparable:false,grossEntryQuantity:null,grossExitQuantity:null,openQuantity:null,byLeg:expect.arrayContaining([expect.objectContaining({decisionLegId:source.id,grossExitQuantity:10,openQuantity:0}),expect.objectContaining({decisionLegId:destination.id,grossEntryQuantity:2,openQuantity:2})])});
+    const detail=(await app.inject({method:"GET",url:`/api/decisions/${created.json().id}`})).json();expect(detail.executions).toEqual(expect.arrayContaining([expect.objectContaining({decision_leg_id:source.id,lifecycle_role:"exit",position_effect:"close",plan_source:expect.objectContaining({type:"roll"})}),expect.objectContaining({decision_leg_id:destination.id,lifecycle_role:"entry",position_effect:"open",plan_source:expect.objectContaining({type:"roll"})})]));expect(detail.executionProgress).toMatchObject({scope:"per_leg",comparable:false,grossEntryQuantity:null,grossExitQuantity:null,openQuantity:null,byLeg:expect.arrayContaining([expect.objectContaining({decisionLegId:source.id,symbol:"DRAM",grossExitQuantity:10,openQuantity:0}),expect.objectContaining({decisionLegId:destination.id,symbol:"MU",grossEntryQuantity:2,openQuantity:2})])});
     const portfolio=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().portfolio;expect(portfolio.accounts[0]).toMatchObject({cash_value:100,positions:[{symbol:"MU",quantity:2}]});
+  });
+
+  it("records an independent hedge leg without confusing broker side with lifecycle purpose",async()=>{
+    const app=await agentTestApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:10000,cashCurrency:"USD",positions:[]}]}});
+    const created=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,caseType:"hedge",caseTitle:"Index downside hedge",company:"SPY put",symbol:"SPY-PUT",action:"buy",planQuantity:1,legs:[{company:"SPY put",symbol:"SPY-PUT",action:"buy",targetWeight:1,planPriceMin:1,planPriceMax:2,planQuantity:1,executionDeadline:"2026-08-01",cancelConditions:"hedge no longer needed",role:"hedge"}]}});expect(created.statusCode).toBe(201);
+    const detail=(await app.inject({method:"GET",url:`/api/decisions/${created.json().id}`})).json();await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/finalize`});
+    const result=await app.inject({method:"POST",url:`/api/agent/v1/decisions/${created.json().id}/executions`,headers:agentHeaders,payload:{idempotencyKey:"independent-hedge-leg",confirmation:{execution:true},execution:{decisionLegId:detail.legs[0].id,accountKey:"broker",side:"buy",lifecycleRole:"hedge",positionEffect:"open",executedAt:"2026-07-31T12:00:00Z",price:1.5,quantity:1,fees:0}}});
+    expect(result.statusCode,result.body).toBe(201);expect(result.json().execution).toMatchObject({side:"buy",lifecycleRole:"hedge",positionEffect:"open"});expect(result.json().executionProgress).toMatchObject({grossEntryQuantity:0,grossExitQuantity:0,hedgeBuyQuantity:1,openQuantity:1});
   });
 
   it("records an HKD-quoted Stock Connect buy with explicit CNY settlement",async()=>{
@@ -1218,7 +1272,7 @@ describe("Investrace API", () => {
       expect.objectContaining({accountKey:"broker-b",accountType:"brokerage",valuationMode:"market_mixed"}),
     ]));
     const exported=(await app.inject({method:"GET",url:"/api/export"})).json();
-    expect(exported.version).toBe(9);
+    expect(exported.version).toBe(10);
     expect(exported.assetAccounts).toHaveLength(2);
     expect(exported.snapshotAccounts.every((item:{assetAccountId:string|null})=>Boolean(item.assetAccountId))).toBe(true);
   });

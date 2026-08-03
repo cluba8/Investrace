@@ -556,6 +556,26 @@ paths:
         "403": { $ref: "#/components/responses/RemoteDisabled" }
         "404": { description: Execution not found }
         "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/executions/{executionId}/attributions:
+    post:
+      operationId: attributeExecution
+      summary: Append an audited effective Decision, Leg, Case, lifecycle, and plan attribution without rewriting the original execution
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+        - { name: executionId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecutionAttributionCommit" }
+      responses:
+        "201": { description: Attribution and audit request appended }
+        "200": { description: Idempotent replay }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/RemoteDisabled" }
+        "404": { description: Execution or effective target not found }
+        "409": { $ref: "#/components/responses/Conflict" }
 components:
   securitySchemes:
     bearerAuth:
@@ -986,7 +1006,10 @@ components:
       properties:
         decisionLegId: { type: string, description: Required when the decision contains multiple actions }
         accountKey: { type: string, minLength: 1, description: Required when the portfolio has multiple broker accounts }
-        side: { type: string, enum: [buy, sell] }
+        side: { type: string, enum: [buy, sell], description: Broker execution fact; it is independent from lifecycleRole and DecisionLeg.action }
+        lifecycleRole: { type: string, enum: [entry, exit, hedge, adjustment], description: Execution purpose within the investment lifecycle. A roll is represented by an exit of the old leg and an entry of the new leg with a roll planSource. }
+        positionEffect: { type: string, enum: [open, increase, reduce, close], description: Optional caller assertion. The service derives this value from the pre-trade position and rejects a mismatch. }
+        planSource: { $ref: "#/components/schemas/ExecutionPlanSource" }
         executedAt: { type: string, description: Exact execution time supplied by the user }
         price: { type: number, exclusiveMinimum: 0 }
         quantity: { type: number, exclusiveMinimum: 0, description: Security units for ordinary instruments; contract count for options }
@@ -1002,6 +1025,14 @@ components:
         contractNote:
           $ref: "#/components/schemas/StockConnectContractNote"
         note: { type: string, default: "" }
+    ExecutionPlanSource:
+      type: object
+      required: [type, id, version]
+      description: Auditable, server-validated source plan; a trigger/reference never authorizes an execution. decision_plan references the current Decision or selected Leg at version 1; stop_loss references the current Decision's enabled stop-loss at version 1 and is exit-only; exit_plan references an existing Decision/Leg exit plan at version 1 and is exit-only; amendment references an existing amendment row and exact version; roll references a version-1 multi-Leg rotation Decision and a compatible source-exit or destination-entry Leg.
+      properties:
+        type: { type: string, enum: [decision_plan, stop_loss, exit_plan, amendment, roll] }
+        id: { type: string, minLength: 1, maxLength: 200 }
+        version: { type: integer, minimum: 1 }
     StockConnectContractNote:
       type: object
       required: [broker, channel]
@@ -1070,6 +1101,26 @@ components:
           properties: { executionCorrection: { const: true } }
         reason: { type: string, minLength: 1, maxLength: 1000 }
         correctedExecution: { $ref: "#/components/schemas/ExecutionInput" }
+    ExecutionAttributionCommit:
+      type: object
+      required: [idempotencyKey, confirmation, attribution]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [executionAttribution]
+          properties: { executionAttribution: { const: true } }
+        attribution:
+          type: object
+          required: [effectiveDecisionId, effectiveDecisionLegId, effectiveCaseId, lifecycleRole, positionEffect, reason]
+          properties:
+            effectiveDecisionId: { type: string, format: uuid }
+            effectiveDecisionLegId: { type: string, format: uuid }
+            effectiveCaseId: { type: string, format: uuid }
+            lifecycleRole: { type: string, enum: [entry, exit, hedge, adjustment] }
+            positionEffect: { type: string, enum: [open, increase, reduce, close] }
+            planSource: { $ref: "#/components/schemas/ExecutionPlanSource" }
+            reason: { type: string, minLength: 1, maxLength: 1000 }
     PostTradeExecutionCommit:
       type: object
       required: [idempotencyKey, confirmation, trade]
@@ -1086,6 +1137,7 @@ components:
           properties:
             company: { type: string, description: Optional display name; defaults to an existing position name or symbol }
             symbol: { type: string, minLength: 1 }
+            caseId: { type: string, format: uuid, description: Optional explicit active case. It must contain the symbol as its primary instrument or an active case instrument. Without it, zero matches creates a case, one match reuses it, and multiple matches return case_selection_required. }
             execution: { $ref: "#/components/schemas/ExecutionInput" }
     ExecutionCommitResult:
       type: object
@@ -1097,13 +1149,56 @@ components:
         portfolioBeforeSnapshotId: { type: string, format: uuid }
         portfolioSnapshotId: { type: string, format: uuid }
         portfolio: { type: object, additionalProperties: true }
-        executionProgress: { type: object, additionalProperties: true }
+        executionProgress: { $ref: "#/components/schemas/ExecutionProgress" }
         auditRequestId: { type: string, format: uuid }
         replayed: { type: boolean }
         postTrade: { type: boolean }
         decisionStatus: { type: string, enum: [draft] }
         decisionUrl: { type: string }
         recordedAt: { type: string, format: date-time }
+    ExecutionProgress:
+      type: object
+      required: [scope, comparable, byLeg]
+      description: Decision-level quantities are populated only when a single comparable Leg exists. Multi-Leg Decisions return null scalar quantities and authoritative per-Leg progress so different instruments or contract units are never netted.
+      properties:
+        scope: { type: string, enum: [single_leg, per_leg] }
+        comparable: { type: boolean }
+        byLeg: { type: array, items: { $ref: "#/components/schemas/ExecutionLegProgress" } }
+        executedQuantity: { type: [number, "null"] }
+        plannedQuantity: { type: [number, "null"] }
+        remainingQuantity: { type: [number, "null"] }
+        completionPercent: { type: [number, "null"] }
+        grossBuyQuantity: { type: [number, "null"] }
+        grossSellQuantity: { type: [number, "null"] }
+        grossEntryQuantity: { type: [number, "null"] }
+        grossExitQuantity: { type: [number, "null"] }
+        openQuantity: { type: [number, "null"] }
+        hedgeBuyQuantity: { type: [number, "null"] }
+        hedgeSellQuantity: { type: [number, "null"] }
+        adjustmentBuyQuantity: { type: [number, "null"] }
+        adjustmentSellQuantity: { type: [number, "null"] }
+    ExecutionLegProgress:
+      type: object
+      required: [decisionLegId, symbol, action, grossBuyQuantity, grossSellQuantity, grossEntryQuantity, grossExitQuantity, openQuantity, hedgeBuyQuantity, hedgeSellQuantity, adjustmentBuyQuantity, adjustmentSellQuantity]
+      properties:
+        decisionLegId: { type: [string, "null"] }
+        symbol: { type: string }
+        action: { type: string, enum: [buy, add, reduce, sell, hold] }
+        executedQuantity: { type: number }
+        plannedQuantity: { type: [number, "null"] }
+        remainingQuantity: { type: [number, "null"] }
+        completionPercent: { type: [number, "null"] }
+        grossBuyQuantity: { type: number }
+        grossSellQuantity: { type: number }
+        grossEntryQuantity: { type: number }
+        grossExitQuantity: { type: number }
+        openQuantity: { type: number }
+        hedgeBuyQuantity: { type: number }
+        hedgeSellQuantity: { type: number }
+        adjustmentBuyQuantity: { type: number }
+        adjustmentSellQuantity: { type: number }
+        entryCompletionPercent: { type: [number, "null"] }
+        exitCompletionPercent: { type: [number, "null"] }
     Error:
       type: object
       required: [error]

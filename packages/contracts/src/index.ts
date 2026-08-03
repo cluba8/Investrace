@@ -343,10 +343,21 @@ const stockConnectContractNoteSchema=z.object({
   if(supplied>1)context.addIssue({code:"custom",message:"交割单结算本金、净现金额与券商结算汇率最多填写一种",path:["settlementPrincipal"]});
 });
 
+export const executionLifecycleRoleSchema=z.enum(["entry","exit","hedge","adjustment"]);
+export const executionPositionEffectSchema=z.enum(["open","increase","reduce","close"]);
+export const executionPlanSourceSchema=z.object({
+  type:z.enum(["decision_plan","stop_loss","exit_plan","amendment","roll"]),
+  id:z.string().trim().min(1),
+  version:z.coerce.number().int().positive().default(1),
+});
+
 export const executionInputSchema = z.object({
   decisionLegId:z.string().trim().min(1).optional(),
   accountKey: z.string().trim().min(1).optional(),
   side: z.enum(["buy", "sell"]),
+  lifecycleRole:executionLifecycleRoleSchema.optional(),
+  positionEffect:executionPositionEffectSchema.optional(),
+  planSource:executionPlanSourceSchema.optional(),
   executedAt: z.string().min(1),
   price: z.coerce.number().positive(),
   quantity: z.coerce.number().positive(),
@@ -382,6 +393,7 @@ export const agentPostTradeExecutionInputSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(200),
   confirmation: z.object({ execution: z.boolean().default(false) }),
   trade: z.object({
+    caseId:z.string().trim().min(1).optional(),
     company: z.string().trim().optional(),
     symbol: z.string().trim().min(1),
     execution: executionInputSchema,
@@ -390,6 +402,20 @@ export const agentPostTradeExecutionInputSchema = z.object({
   if (!value.confirmation.execution) {
     context.addIssue({ code: "custom", path: ["confirmation", "execution"], message: "补录成交并更新持仓前必须取得用户明确确认" });
   }
+});
+
+export const agentExecutionAttributionInputSchema=z.object({
+  idempotencyKey:z.string().trim().min(8).max(200),
+  confirmation:z.object({executionAttribution:z.literal(true)}),
+  attribution:z.object({
+    effectiveDecisionId:z.string().trim().min(1),
+    effectiveDecisionLegId:z.string().trim().min(1),
+    effectiveCaseId:z.string().trim().min(1),
+    lifecycleRole:executionLifecycleRoleSchema,
+    positionEffect:executionPositionEffectSchema,
+    planSource:executionPlanSourceSchema.optional(),
+    reason:z.string().trim().min(1).max(1000),
+  }),
 });
 
 export const agentExecutionCorrectionInputSchema=z.object({
@@ -596,6 +622,9 @@ export type ExecutionInput = z.infer<typeof executionInputSchema>;
 export type AgentExecutionCorrectionInput = z.infer<typeof agentExecutionCorrectionInputSchema>;
 export type AgentExecutionInput = z.infer<typeof agentExecutionInputSchema>;
 export type AgentPostTradeExecutionInput = z.infer<typeof agentPostTradeExecutionInputSchema>;
+export type ExecutionLifecycleRole = z.infer<typeof executionLifecycleRoleSchema>;
+export type ExecutionPositionEffect = z.infer<typeof executionPositionEffectSchema>;
+export type AgentExecutionAttributionInput = z.infer<typeof agentExecutionAttributionInputSchema>;
 export type AgentDraftCleanupInput = z.infer<typeof agentDraftCleanupInputSchema>;
 export type ReviewInput = z.infer<typeof reviewInputSchema>;
 export type CaseReviewInput = z.infer<typeof caseReviewInputSchema>;

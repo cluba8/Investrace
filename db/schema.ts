@@ -462,6 +462,11 @@ export const executions = sqliteTable("executions", {
   portfolioBeforeSnapshotId: text("portfolio_before_snapshot_id").references(() => portfolioSnapshots.id),
   portfolioSnapshotId: text("portfolio_snapshot_id").references(() => portfolioSnapshots.id),
   side: text("side").notNull(),
+  lifecycleRole: text("lifecycle_role"),
+  positionEffect: text("position_effect"),
+  planSourceType: text("plan_source_type"),
+  planSourceId: text("plan_source_id"),
+  planSourceVersion: integer("plan_source_version"),
   executedAt: text("executed_at").notNull(),
   price: real("price").notNull(),
   quantity: real("quantity").notNull(),
@@ -482,6 +487,51 @@ export const executions = sqliteTable("executions", {
   createdAt: text("created_at").notNull(),
 }, (table) => [
   index("executions_decision_idx").on(table.decisionId, table.executedAt),
+]);
+
+export const executionAttributions = sqliteTable("execution_attributions", {
+  id: text("id").primaryKey(),
+  executionId: text("execution_id").notNull().references(() => executions.id),
+  effectiveDecisionId: text("effective_decision_id").notNull().references(() => decisions.id),
+  effectiveDecisionLegId: text("effective_decision_leg_id").references(() => decisionLegs.id),
+  effectiveCaseId: text("effective_case_id").references(() => investmentCases.id),
+  lifecycleRole: text("lifecycle_role").notNull(),
+  positionEffect: text("position_effect").notNull(),
+  planSourceType: text("plan_source_type"),
+  planSourceId: text("plan_source_id"),
+  planSourceVersion: integer("plan_source_version"),
+  reason: text("reason").notNull(),
+  auditRequestId: text("audit_request_id"),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("execution_attributions_execution_idx").on(table.executionId, table.createdAt),
+  index("execution_attributions_decision_idx").on(table.effectiveDecisionId, table.createdAt),
+  index("execution_attributions_case_idx").on(table.effectiveCaseId, table.createdAt),
+]);
+
+export const decisionAmendments = sqliteTable("decision_amendments", {
+  id: text("id").primaryKey(),
+  decisionId: text("decision_id").notNull().references(() => decisions.id),
+  amendmentType: text("amendment_type").notNull(),
+  version: integer("version").notNull(),
+  payloadJson: text("payload_json").notNull(),
+  reason: text("reason").notNull(),
+  auditRequestId: text("audit_request_id"),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("decision_amendments_version_idx").on(table.decisionId, table.version),
+]);
+
+export const investmentCaseAliases = sqliteTable("investment_case_aliases", {
+  id: text("id").primaryKey(),
+  sourceCaseId: text("source_case_id").notNull().references(() => investmentCases.id),
+  targetCaseId: text("target_case_id").notNull().references(() => investmentCases.id),
+  reason: text("reason").notNull(),
+  auditRequestId: text("audit_request_id"),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("investment_case_aliases_source_idx").on(table.sourceCaseId),
+  index("investment_case_aliases_target_idx").on(table.targetCaseId, table.createdAt),
 ]);
 
 export const reviews = sqliteTable("reviews", {

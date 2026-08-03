@@ -4862,6 +4862,9 @@ export function DecisionDetailPage() {
     await client.invalidateQueries({ queryKey: ["bootstrap"] });
   };
   const progress = d.executionProgress;
+  const progressText=progress.comparable
+    ?`计划执行 ${progress.executedQuantity ?? "—"} / ${progress.plannedQuantity ?? "—"}（${progress.completionPercent == null ? "—" : percent(progress.completionPercent)}）\n建仓 ${progress.grossEntryQuantity ?? "—"} · 退出 ${progress.grossExitQuantity ?? "—"} · 套保买/卖 ${progress.hedgeBuyQuantity ?? 0}/${progress.hedgeSellQuantity ?? 0} · 调整买/卖 ${progress.adjustmentBuyQuantity ?? 0}/${progress.adjustmentSellQuantity ?? 0} · 当前开放 ${progress.openQuantity ?? "—"}\n建仓完成 ${progress.entryCompletionPercent == null ? "—" : percent(progress.entryCompletionPercent)} · 退出完成 ${progress.exitCompletionPercent == null ? "—" : percent(progress.exitCompletionPercent)}\n平均建仓价 ${progress.averagePrice?.toFixed(2) ?? "—"}；相对计划中点 ${progress.priceDeviationPercent == null ? "—" : `${progress.priceDeviationPercent >= 0 ? "+" : ""}${progress.priceDeviationPercent.toFixed(2)}%`}`
+    :`本 Decision 包含不可直接净额化的多个 Leg；以下数量按 Leg/标的分别展示：\n${progress.byLeg.map((leg,index)=>`${index+1}. ${leg.symbol} · ${actionLabel[leg.action as keyof typeof actionLabel]}\n   计划执行 ${leg.executedQuantity} / ${leg.plannedQuantity ?? "—"}（${leg.completionPercent==null?"—":percent(leg.completionPercent)}）\n   建仓 ${leg.grossEntryQuantity} · 退出 ${leg.grossExitQuantity} · 套保买/卖 ${leg.hedgeBuyQuantity}/${leg.hedgeSellQuantity} · 调整买/卖 ${leg.adjustmentBuyQuantity}/${leg.adjustmentSellQuantity} · 当前开放 ${leg.openQuantity}`).join("\n")}`;
   const profile = decisionFieldProfiles[d.action];
   return (
     <main className="page narrow">
@@ -4997,7 +5000,7 @@ export function DecisionDetailPage() {
               />
               <RecordSection
                 title="累计执行"
-                text={`已执行 ${progress.executedQuantity} / ${progress.plannedQuantity ?? "—"}（${progress.completionPercent == null ? "—" : percent(progress.completionPercent)}）\n平均价格 ${progress.averagePrice?.toFixed(2) ?? "—"}；相对计划中点 ${progress.priceDeviationPercent == null ? "—" : `${progress.priceDeviationPercent >= 0 ? "+" : ""}${progress.priceDeviationPercent.toFixed(2)}%`}`}
+                text={progressText}
               />
             </>
           )}
@@ -5078,6 +5081,15 @@ function EntryModal({
 }) {
   const { register, handleSubmit, watch } = useForm<Record<string, unknown>>();
   const stockConnect = Boolean(watch("stockConnect"));
+  const defaultSide=["reduce","sell"].includes(decision.action)?"sell":"buy";
+  const side=String(watch("side")||defaultSide);
+  const selectedLegId=String(watch("decisionLegId")||"");
+  const selectedLeg=decision.legs?.find(leg=>leg.id===selectedLegId)||decision.legs?.[0];
+  const selectedAccountKey=String(watch("accountKey")||(accounts.length===1?accounts[0].account_key:""));
+  const selectedAccount=accounts.find(account=>account.account_key===selectedAccountKey);
+  const currentQuantity=Number(selectedAccount?.positions.find(position=>position.symbol.toUpperCase()===(selectedLeg?.symbol||decision.symbol).toUpperCase())?.quantity||0);
+  const requestedQuantity=Number(watch("quantity")||0);
+  const derivedPositionEffect=side==="buy"?(currentQuantity>0?"increase":"open"):(requestedQuantity>0&&requestedQuantity>=currentQuantity?"close":"reduce");
   const mutation = useMutation<{ id: string }, Error, Record<string, unknown>>({
     mutationFn: (body) =>
       mode === "execution"
@@ -5142,15 +5154,24 @@ function EntryModal({
               <Field label="方向">
                 <select
                   defaultValue={
-                    ["reduce", "sell"].includes(decision.action)
-                      ? "sell"
-                      : "buy"
+                    defaultSide
                   }
                   {...register("side")}
                 >
                   <option value="buy">买入</option>
                   <option value="sell">卖出</option>
                 </select>
+              </Field>
+              <Field label="生命周期角色" required>
+                <select defaultValue={defaultSide==="sell"?"exit":"entry"} {...register("lifecycleRole")}>
+                  <option value="entry">Entry · 建仓 / 回补</option>
+                  <option value="exit">Exit · 减仓 / 平仓</option>
+                  <option value="hedge">Hedge · 套保</option>
+                  <option value="adjustment">Adjustment · 调整</option>
+                </select>
+              </Field>
+              <Field label="持仓影响（服务端派生）">
+                <input readOnly value={derivedPositionEffect} aria-label="持仓影响" />
               </Field>
               <Field label="成交时间">
                 <input
@@ -6340,6 +6361,7 @@ function Timeline({ decision }: { decision: DecisionDetail }) {
       type: "成交",
       title: `${e.side === "buy" ? "买入" : "卖出"} ${e.quantity} @ ${e.price} ${e.quote_currency || ""}${e.corrected ? "（已更正）" : ""}`,
       text: [
+        e.lifecycle_role||e.position_effect?`生命周期 ${String(e.lifecycle_role||"legacy")} · 持仓影响 ${String(e.position_effect||"unknown")} · Leg ${String(e.decision_leg_id||"—")} · 乘数 ${String(e.contract_multiplier||1)}`:"历史成交 · 生命周期待归属",
         e.settlement_currency && e.settlement_amount
           ? `结算 ${e.settlement_amount} ${e.settlement_currency}${e.settlement_fx_rate ? ` · 汇率 ${e.settlement_fx_rate}` : ""}`
           : "",

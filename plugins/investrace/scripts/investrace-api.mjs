@@ -49,6 +49,7 @@ export const routes = {
   remind: { method: "POST", path: "/api/agent/v1/notifications" },
   execute: { method: "POST", path: ({ decisionId }) => `/api/agent/v1/decisions/${encodeURIComponent(decisionId)}/executions` },
   correct_execution: { method: "POST", path: ({ executionId }) => `/api/agent/v1/executions/${encodeURIComponent(executionId)}/corrections` },
+  attribute_execution: { method: "POST", path: ({ executionId }) => `/api/agent/v1/executions/${encodeURIComponent(executionId)}/attributions` },
   execute_post_trade: { method: "POST", path: "/api/agent/v1/executions" },
   deposit: { method: "POST", path: "/api/agent/v1/cash-ledger/deposits" },
   fail_decision: { method: "POST", path: ({ decisionId }) => `/api/agent/v1/decisions/${encodeURIComponent(decisionId)}/fail` },
