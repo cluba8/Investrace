@@ -211,6 +211,13 @@
       "when": 1785507954623,
       "tag": "0029_bored_enchantress",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1785797559671,
+      "tag": "0030_dry_brood",
+      "breakpoints": true
     }
   ]
 }

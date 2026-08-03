@@ -151,7 +151,7 @@
     {
       "name": "investrace_correct_execution",
       "title": "Append an audited execution correction",
-      "description": "Append a correction for the latest execution and recompute its derived snapshot without overwriting the original row. Requires executionId, a distinct idempotencyKey, and confirmation.executionCorrection=true for the exact corrected execution.",
+      "description": "Append a correction without overwriting the original execution. For non-latest records, expectedCurrentSnapshotId protects an atomic forward replay of supported downstream executions and derived snapshots. Requires executionId, a distinct idempotencyKey, and confirmation.executionCorrection=true.",
       "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "executionId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["executionId", "request"], "additionalProperties": false } } },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
     },
@@ -175,6 +175,14 @@
       "title": "Record a manual asset valuation",
       "description": "Append a manual asset valuation after confirmation. Requires assetId, idempotencyKey, and confirmation.record=true; this is not a realtime quote.",
       "inputSchema": { "$ref": "#/$defs/input", "$defs": { "input": { "type": "object", "properties": { "assetId": { "type": "string" }, "request": { "type": "object", "additionalProperties": true } }, "required": ["assetId", "request"], "additionalProperties": false } } },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "investrace_archive_drafts",
+      "title": "Archive duplicate or erroneous drafts",
+      "description": "End exact draft decisions without deleting their rows. Drafts with executions require a prior effective attribution away from the draft. Requires a distinct idempotencyKey, per-draft reasons, and confirmation.archiveDrafts=true.",
+      "_meta": { "investrace/quoteFreshness": "not_required" },
+      "inputSchema": { "$ref": "#/$defs/requestInput", "$defs": { "requestInput": { "type": "object", "properties": { "request": { "type": "object", "additionalProperties": true } }, "required": ["request"], "additionalProperties": false } } },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true }
     },
     {

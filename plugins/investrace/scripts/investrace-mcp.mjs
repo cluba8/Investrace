@@ -26,7 +26,7 @@ input.on("line", async (line) => {
         writeResult(message.id, {
           protocolVersion,
           capabilities: { tools: {} },
-          serverInfo: { name: "investrace", version: "0.4.0" },
+          serverInfo: { name: "investrace", version: "0.5.0" },
           instructions: "Read context before portfolio advice and price-dependent decisions. Unrelated quote failures do not block separately confirmed non-price metadata or exact historical records. Multi-Leg execution progress is authoritative per Leg and never nets different instruments. Plan source references are server-validated. Tool invocation never substitutes for operation-specific user confirmation.",
         });
         break;
@@ -130,6 +130,7 @@ function validateArguments(name, args) {
     investrace_correct_execution: "executionCorrection",
     investrace_attribute_execution: "executionAttribution",
     investrace_deposit: "cashDeposit",
+    investrace_archive_drafts: "archiveDrafts",
     investrace_fail_decision: "failure",
     investrace_review_case: "review",
     investrace_close_case: "closeCase",

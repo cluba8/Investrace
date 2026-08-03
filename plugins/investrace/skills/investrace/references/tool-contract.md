@@ -29,7 +29,8 @@ Failures set `isError: true` and add `error.code` and `error.message`. API error
 | `investrace_remind` | `{ request }` | Requires `confirmation.notification` |
 | `investrace_execute` | `{ decisionId, request }` | Requires `confirmation.execution` |
 | `investrace_execute_post_trade` | `{ request }` | Requires `confirmation.execution` |
-| `investrace_correct_execution` | `{ executionId, request }` | Requires `confirmation.executionCorrection`; append-only, latest execution only |
+| `investrace_correct_execution` | `{ executionId, request }` | Requires `confirmation.executionCorrection`; append-only. Non-latest corrections also require `expectedCurrentSnapshotId` and atomically replay supported downstream executions. |
+| `investrace_archive_drafts` | `{ request }` | Requires `confirmation.archiveDrafts`; preserves draft rows, appends amendments/audit, and refuses executions lacking prior effective attribution. |
 | `investrace_attribute_execution` | `{ executionId, request }` | Requires `confirmation.executionAttribution`; append-only effective Decision/Leg/Case and lifecycle attribution |
 | `investrace_deposit` | `{ request }` | Requires `confirmation.cashDeposit` |
 | `investrace_asset_value` | `{ assetId, request }` | Requires `confirmation.record` |

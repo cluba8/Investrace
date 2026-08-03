@@ -6379,6 +6379,12 @@ function Timeline({ decision }: { decision: DecisionDetail }) {
       title: `论文${thesisLabel[String(r.thesis_status)]}${r.corrected ? "（已更正）" : ""}`,
       text: `${r.outcome}\n评分：判断 ${r.judgment_score ?? "—"} / 执行 ${r.execution_score ?? "—"} / 结果 ${r.result_score ?? "—"} / 运气 ${r.luck_score ?? "—"}`,
     })),
+    ...(decision.executionReplayRuns||[]).map((run)=>({
+      date:String(run.createdAt||run.created_at||"").slice(0,10),
+      type:"成交链重算",
+      title:`从成交 ${String(run.correctedExecutionId||run.corrected_execution_id||"").slice(0,8)} 起重放 ${Number(run.executionCount||run.execution_count||0)} 笔`,
+      text:`基准快照 ${String(run.baseSnapshotId||run.base_snapshot_id||"—")}\n原组合头 ${String(run.expectedHeadSnapshotId||run.expected_head_snapshot_id||"—")} → 新组合头 ${String(run.finalSnapshotId||run.final_snapshot_id||"—")}\n追加式审计记录；原成交与原快照未改写。`,
+    })),
   ].sort((a, b) => a.date.localeCompare(b.date));
   return (
     <div className="timeline">

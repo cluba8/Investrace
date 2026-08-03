@@ -17,6 +17,7 @@ import {
   exposureOverrideInputSchema,
   exposureAssignmentSchema,
   agentDraftCleanupInputSchema,
+  agentDraftArchiveInputSchema,
   agentExecutionInputSchema,
   agentExecutionAttributionInputSchema,
   agentExecutionCorrectionInputSchema,
@@ -944,6 +945,15 @@ export async function buildApp(options: BuildAppOptions = {}) {
     }
   });
 
+  app.post("/api/agent/v1/decisions/archive-drafts",async(request,reply)=>{
+    const parsed=agentDraftArchiveInputSchema.safeParse(request.body);if(!parsed.success)return reply.code(400).send({error:"Agent 草稿归档请求不完整",code:"agent_request_invalid",issues:parsed.error.issues});
+    const input=parsed.data;const requestHash=await sha256(stableJson(input));const existing=await db.select().from(schema.agentApiRequests).where(and(eq(schema.agentApiRequests.userId,owner),eq(schema.agentApiRequests.idempotencyKey,input.idempotencyKey))).limit(1).get();if(existing){if(existing.requestHash!==requestHash)return reply.code(409).send({error:"该幂等键已经用于另一份请求",code:"idempotency_conflict"});return reply.send({...JSON.parse(existing.responseJson),replayed:true});}
+    const ids=input.drafts.map(item=>item.id);if(new Set(ids).size!==ids.length)return reply.code(400).send({error:"草稿 ID 不得重复",code:"agent_request_invalid"});const rows=await db.select().from(schema.decisions).where(and(eq(schema.decisions.userId,owner),inArray(schema.decisions.id,ids))).all();if(rows.length!==ids.length)return reply.code(404).send({error:"部分待归档草稿不存在",code:"decision_not_found"});if(rows.some(row=>row.status!=="draft"))return reply.code(409).send({error:"只能归档仍为 draft 的决策",code:"draft_archive_conflict"});
+    for(const row of rows){const executionRows=await db.select().from(schema.executions).where(eq(schema.executions.decisionId,row.id)).all();for(const execution of executionRows){const attribution=await db.select().from(schema.executionAttributions).where(eq(schema.executionAttributions.executionId,execution.id)).orderBy(desc(schema.executionAttributions.createdAt)).limit(1).get();if(!attribution||attribution.effectiveDecisionId===row.id)return reply.code(409).send({error:`草稿 ${row.id} 仍有未归一成交 ${execution.id}`,code:"draft_archive_execution_unattributed"});}}
+    const now=new Date().toISOString(),auditRequestId=crypto.randomUUID();const response={archivedDrafts:input.drafts.map(item=>({id:item.id,status:"voided",reason:item.reason})),auditRequestId,replayed:false};
+    db.transaction(tx=>{for(const item of input.drafts){const existingAmendments=tx.select().from(schema.decisionAmendments).where(eq(schema.decisionAmendments.decisionId,item.id)).all();const version=Math.max(0,...existingAmendments.map(amendment=>amendment.version))+1;tx.insert(schema.decisionAmendments).values({id:crypto.randomUUID(),decisionId:item.id,amendmentType:"draft_archived",version,payloadJson:JSON.stringify({priorStatus:"draft",status:"voided"}),reason:item.reason,auditRequestId,createdAt:now}).run();tx.update(schema.decisions).set({status:"voided",voidedAt:now,voidReason:item.reason,updatedAt:now}).where(and(eq(schema.decisions.id,item.id),eq(schema.decisions.status,"draft"))).run();}tx.insert(schema.agentApiRequests).values({id:auditRequestId,userId:owner,clientId:agentClientId(request.headers["x-agent-client-id"]),operation:"decision.archive_drafts",idempotencyKey:input.idempotencyKey,requestHash,decisionId:null,responseJson:JSON.stringify(response),createdAt:now}).run();});return reply.code(200).send(response);
+  });
+
   app.post("/api/agent/v1/decisions/cleanup-drafts",async(request,reply)=>{
     const parsed=agentDraftCleanupInputSchema.safeParse(request.body);
     if(!parsed.success)return reply.code(400).send({error:"Agent 草稿清理请求不完整",code:"agent_request_invalid",issues:parsed.error.issues});
@@ -1448,7 +1458,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
     const row = await findDecision(db, request.params.id, owner);
     if (!row) return reply.code(404).send({ error: "决策不存在" });
 
-    const [executionRows, reviewRows, correctionRows, portfolioSummary,portfolioSnapshot,caseRow,caseDecisionRows,legRows,caseInstrumentRows,attributionRows,amendmentRows] = await Promise.all([
+    const [executionRows, reviewRows, correctionRows, portfolioSummary,portfolioSnapshot,caseRow,caseDecisionRows,legRows,caseInstrumentRows,attributionRows,amendmentRows,replayRunRows,replayStepRows] = await Promise.all([
       db.select().from(schema.executions).where(eq(schema.executions.decisionId, request.params.id))
         .orderBy(schema.executions.executedAt).all(),
       db.select().from(schema.reviews).where(eq(schema.reviews.decisionId, request.params.id))
@@ -1463,6 +1473,8 @@ export async function buildApp(options: BuildAppOptions = {}) {
       row.caseId?db.select().from(schema.caseInstruments).where(eq(schema.caseInstruments.caseId,row.caseId)).orderBy(schema.caseInstruments.addedAt).all():[],
       db.select().from(schema.executionAttributions).where(eq(schema.executionAttributions.effectiveDecisionId,row.id)).orderBy(schema.executionAttributions.createdAt).all(),
       db.select().from(schema.decisionAmendments).where(eq(schema.decisionAmendments.decisionId,row.id)).orderBy(schema.decisionAmendments.version).all(),
+      db.select().from(schema.executionReplayRuns).where(eq(schema.executionReplayRuns.userId,owner)).orderBy(schema.executionReplayRuns.createdAt).all(),
+      db.select().from(schema.executionReplaySteps).orderBy(schema.executionReplaySteps.createdAt).all(),
     ]);
     const executions = applyCorrections(executionRows.map(serializeExecution), correctionRows, "execution");
     const reviews = applyCorrections(reviewRows.map(serializeReview), correctionRows, "review");
@@ -1476,6 +1488,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
       corrections: correctionRows.map(serializeCorrection),
       executionAttributions:attributionRows,
       amendments:amendmentRows,
+      executionReplayRuns:replayRunRows.filter(run=>executionRows.some(execution=>execution.id===run.correctedExecutionId)).map(run=>({...run,steps:replayStepRows.filter(step=>step.replayRunId===run.id)})),
       investmentCase:caseRow?serializeInvestmentCase(caseRow,caseDecisionRows.at(-1)?.id||null,caseInstrumentRows):null,
       caseDecisions:caseDecisionRows.map(serializeDecision),
       executionProgress: executionProgress(row, executions,legRows),
@@ -1589,7 +1602,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
     const assetAccounts=await db.select().from(schema.assetAccounts).where(eq(schema.assetAccounts.userId,owner)).all();
     const manualAssets=assetAccounts.length?await db.select().from(schema.manualAssets).where(inArray(schema.manualAssets.accountId,assetAccounts.map(item=>item.id))).all():[];
     const totalAssetSnapshots=await db.select().from(schema.totalAssetSnapshots).where(eq(schema.totalAssetSnapshots.userId,owner)).all();
-    const [snapshots, accounts, positions, executions, reviews, corrections, agentRequests,investmentCases,caseInstruments,caseReviews,decisionLegs,cashLedgerEntries,dividendRecords,dividendForecastInputs,exposureProfiles,dividendMarketSnapshots,manualAssetValuations,totalAssetSnapshotItems,investmentDisciplines,executionAttributions,decisionAmendments,investmentCaseAliases] = await Promise.all([
+    const [snapshots, accounts, positions, executions, reviews, corrections, agentRequests,investmentCases,caseInstruments,caseReviews,decisionLegs,cashLedgerEntries,dividendRecords,dividendForecastInputs,exposureProfiles,dividendMarketSnapshots,manualAssetValuations,totalAssetSnapshotItems,investmentDisciplines,executionAttributions,decisionAmendments,investmentCaseAliases,executionReplayRuns,executionReplaySteps] = await Promise.all([
       db.select().from(schema.portfolioSnapshots).where(eq(schema.portfolioSnapshots.userId, owner)).all(),
       db.select().from(schema.snapshotAccounts).all(),
       db.select().from(schema.snapshotPositions).all(), db.select().from(schema.executions).all(),
@@ -1607,6 +1620,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
       totalAssetSnapshots.length?db.select().from(schema.totalAssetSnapshotItems).where(inArray(schema.totalAssetSnapshotItems.snapshotId,totalAssetSnapshots.map(item=>item.id))).all():Promise.resolve([]),
       db.select().from(schema.investmentDisciplines).where(eq(schema.investmentDisciplines.userId,owner)).all(),
       db.select().from(schema.executionAttributions).all(),db.select().from(schema.decisionAmendments).all(),db.select().from(schema.investmentCaseAliases).all(),
+      db.select().from(schema.executionReplayRuns).where(eq(schema.executionReplayRuns.userId,owner)).all(),db.select().from(schema.executionReplaySteps).all(),
     ]);
     const disciplineIds=investmentDisciplines.map(item=>item.id);
     const [disciplineEvidence,disciplineAssessments]=disciplineIds.length?await Promise.all([
@@ -1614,7 +1628,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
       db.select().from(schema.disciplineAssessments).where(inArray(schema.disciplineAssessments.disciplineId,disciplineIds)).all(),
     ]):[[],[]];
     return reply.header("Content-Disposition", `attachment; filename="investrace-${new Date().toISOString().slice(0, 10)}.json"`)
-      .send({ exportedAt: new Date().toISOString(), version: 10, portfolioSnapshots: snapshots, snapshotAccounts: accounts, snapshotPositions: positions,assetAccounts,manualAssets,manualAssetValuations,totalAssetSnapshots,totalAssetSnapshotItems, investmentCases,caseInstruments:caseInstruments.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),caseReviews:caseReviews.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),investmentCaseAliases,investmentDisciplines,disciplineEvidence,disciplineAssessments,decisions: decisionRows,decisionLegs:decisionLegs.filter(item=>ids.has(item.decisionId)),decisionAmendments:decisionAmendments.filter(item=>ids.has(item.decisionId)), executions: executions.filter(item => ids.has(item.decisionId)),executionAttributions:executionAttributions.filter(item=>ids.has(item.effectiveDecisionId)), reviews: reviews.filter(item => ids.has(item.decisionId)), corrections: corrections.filter(item => ids.has(item.decisionId)),cashLedgerEntries,dividendRecords,dividendForecastInputs,dividendMarketSnapshots,exposureProfiles, agentApiRequests: agentRequests });
+      .send({ exportedAt: new Date().toISOString(), version: 11, portfolioSnapshots: snapshots, snapshotAccounts: accounts, snapshotPositions: positions,assetAccounts,manualAssets,manualAssetValuations,totalAssetSnapshots,totalAssetSnapshotItems, investmentCases,caseInstruments:caseInstruments.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),caseReviews:caseReviews.filter(item=>investmentCases.some(investmentCase=>investmentCase.id===item.caseId)),investmentCaseAliases,investmentDisciplines,disciplineEvidence,disciplineAssessments,decisions: decisionRows,decisionLegs:decisionLegs.filter(item=>ids.has(item.decisionId)),decisionAmendments:decisionAmendments.filter(item=>ids.has(item.decisionId)), executions: executions.filter(item => ids.has(item.decisionId)),executionAttributions:executionAttributions.filter(item=>ids.has(item.effectiveDecisionId)),executionReplayRuns,executionReplaySteps:executionReplaySteps.filter(item=>executionReplayRuns.some(run=>run.id===item.replayRunId)), reviews: reviews.filter(item => ids.has(item.decisionId)), corrections: corrections.filter(item => ids.has(item.decisionId)),cashLedgerEntries,dividendRecords,dividendForecastInputs,dividendMarketSnapshots,exposureProfiles, agentApiRequests: agentRequests });
   });
 
   app.get<{ Params: { id: string } }>("/api/decisions/:id/export", async (request, reply) => {
@@ -2288,7 +2302,10 @@ async function correctExecution(
   const decision=await findDecision(db,execution.decisionId,owner);
   if(!decision)throw new ExecutionWriteError("待更正成交不属于当前用户",404,"execution_not_found");
   const current=await latestSnapshot(db,owner);
-  if(!execution.portfolioSnapshotId||!execution.portfolioBeforeSnapshotId||current?.id!==execution.portfolioSnapshotId)throw new ExecutionWriteError("只能安全重算最新一笔成交；请按时间倒序更正，或另建人工校正快照",409,"execution_correction_not_latest");
+  if(!execution.portfolioSnapshotId||!execution.portfolioBeforeSnapshotId||!current)throw new ExecutionWriteError("成交缺少完整快照链，无法安全重算",409,"execution_snapshot_chain_missing");
+  const historical=current.id!==execution.portfolioSnapshotId;
+  if(historical&&!input.expectedCurrentSnapshotId)throw new ExecutionWriteError("更正非最新成交必须提交当前组合快照 ID 作为并发保护",409,"execution_replay_expected_head_required");
+  if(input.expectedCurrentSnapshotId&&input.expectedCurrentSnapshotId!==current.id)throw new ExecutionWriteError("组合已发生变化，请重新读取 context 后再确认重算",409,"execution_replay_head_changed");
   const before=await snapshotById(db,execution.portfolioBeforeSnapshotId,owner);
   if(!before)throw new ExecutionWriteError("找不到成交前的组合快照，无法安全重算",409,"execution_before_snapshot_missing");
   if(input.correctedExecution.accountKey!==execution.accountKey)throw new ExecutionWriteError("成交更正不得切换券商账户",409,"execution_account_mismatch");
@@ -2304,20 +2321,83 @@ async function correctExecution(
   const correctedEffect=derivePositionEffect(before,input.correctedExecution.accountKey!,executionDecision.symbol,input.correctedExecution);
   validateLifecycle(correctedRole as ExecutionLifecycleRole,correctedEffect,input.correctedExecution);
   await validateExecutionPlanSource(db,decision,selectedLeg,correctedRole as ExecutionLifecycleRole,input.correctedExecution.planSource);
-  let portfolio:PortfolioInput;let settlement:ExecutionSettlement;
-  try{({portfolio,settlement}=portfolioAfterExecution(before,executionDecision,input.correctedExecution));}
-  catch(error){if(error instanceof PortfolioExecutionError)throw new ExecutionWriteError(error.message,409,"portfolio_execution_conflict");throw error;}
-  const now=new Date().toISOString();const correctionId=crypto.randomUUID();const portfolioSnapshotId=crypto.randomUUID();const auditRequestId=crypto.randomUUID();
-  const correctedData={decision_leg_id:input.correctedExecution.decisionLegId||null,account_key:input.correctedExecution.accountKey,side:input.correctedExecution.side,lifecycle_role:correctedRole,position_effect:correctedEffect,plan_source:input.correctedExecution.planSource||null,executed_at:input.correctedExecution.executedAt,price:input.correctedExecution.price,quantity:input.correctedExecution.quantity,instrument_type:input.correctedExecution.instrumentType,contract_multiplier:input.correctedExecution.contractMultiplier,fees:input.correctedExecution.fees,quote_currency:settlement.quoteCurrency,settlement_currency:settlement.settlementCurrency,settlement_amount:settlement.cashPrincipal,settlement_fx_rate:settlement.settlementFxRate,fees_currency:settlement.feesCurrency,note:input.correctedExecution.note};
-  const response={id:correctionId,executionId,decisionId:decision.id,portfolioBeforeSnapshotId:before.id,portfolioSnapshotId,correctedExecution:correctedData,portfolio:{currency:portfolio.currency,cashValue:portfolio.cashValue,accounts:portfolio.accounts},auditRequestId,replayed:false};
+  const replayPlan=await buildExecutionReplayPlan(db,owner,execution,input.correctedExecution,current,before);
+  const now=new Date().toISOString();const correctionId=crypto.randomUUID();const replayRunId=crypto.randomUUID();const auditRequestId=crypto.randomUUID();
+  const replayed=executeReplayPlan(replayPlan,now);
+  const correctedStep=replayed.steps[0];const correctedData=correctedStep.effectiveData;
+  const response={id:correctionId,executionId,decisionId:decision.id,replayRunId,portfolioBeforeSnapshotId:before.id,portfolioSnapshotId:replayed.finalSnapshotId,correctedExecution:correctedData,replayedExecutionCount:replayed.steps.length,steps:replayed.steps.map(step=>({executionId:step.executionId,sequence:step.sequence,portfolioBeforeSnapshotId:step.beforeSnapshotId,portfolioSnapshotId:step.afterSnapshotId})),cashDeltaByAccount:replayed.cashDeltaByAccount,portfolio:{currency:replayed.portfolio.currency,cashValue:replayed.portfolio.cashValue,accounts:replayed.portfolio.accounts},auditRequestId,replayed:false};
   db.transaction(tx=>{
-    upsertCurrentPortfolio(tx,portfolio,owner,now,now,portfolioSnapshotId,"execution_correction");
-    insertPortfolioSnapshot(tx,portfolio,owner,"execution_correction",now,portfolioSnapshotId);
-    tx.insert(schema.corrections).values({id:correctionId,decisionId:decision.id,recordType:"execution",recordId:executionId,reason:input.reason,correctedDataJson:JSON.stringify(correctedData),createdAt:now}).run();
-    tx.insert(schema.agentApiRequests).values({id:auditRequestId,userId:owner,clientId:audit.clientId,operation:"execution.correction.create",idempotencyKey:input.idempotencyKey,requestHash:audit.requestHash,decisionId:decision.id,responseJson:JSON.stringify(response),createdAt:now}).run();
+    const currentRow=tx.select().from(schema.currentPortfolioStates).where(eq(schema.currentPortfolioStates.userId,owner)).limit(1).get();
+    const currentStored=currentRow?parseCurrentPortfolioJson(currentRow.portfolioJson):null;
+    const concurrentFingerprint=createHash("sha256").update(stableJson({snapshotId:currentStored?.snapshotId||null,portfolioJson:currentRow?.portfolioJson||null,updatedAt:currentRow?.updatedAt||null})).digest("hex");
+    if(concurrentFingerprint!==replayPlan.currentStateFingerprint)throw new ExecutionWriteError("组合在重算期间发生变化，未写入任何更正",409,"execution_replay_concurrent_change");
+    for(const step of replayed.steps)insertPortfolioSnapshot(tx,step.portfolio,owner,"execution_replay",step.createdAt,step.afterSnapshotId);
+    tx.insert(schema.executionReplayRuns).values({id:replayRunId,userId:owner,correctedExecutionId:executionId,baseSnapshotId:before.id,expectedHeadSnapshotId:current.id,finalSnapshotId:replayed.finalSnapshotId,executionCount:replayed.steps.length,stateFingerprint:replayPlan.currentStateFingerprint,auditRequestId,createdAt:now}).run();
+    for(const step of replayed.steps)tx.insert(schema.executionReplaySteps).values({id:crypto.randomUUID(),replayRunId,executionId:step.executionId,sequence:step.sequence,portfolioBeforeSnapshotId:step.beforeSnapshotId,portfolioSnapshotId:step.afterSnapshotId,effectiveExecutionJson:JSON.stringify(step.effectiveData),settlementJson:JSON.stringify(step.settlement),createdAt:step.createdAt}).run();
+    upsertCurrentPortfolio(tx,replayed.portfolio,owner,now,now,replayed.finalSnapshotId,"execution_replay");
+    tx.insert(schema.corrections).values({id:correctionId,decisionId:decision.id,recordType:"execution",recordId:executionId,reason:input.reason,correctedDataJson:JSON.stringify(correctedData),replayRunId,createdAt:now}).run();
+    tx.insert(schema.agentApiRequests).values({id:auditRequestId,userId:owner,clientId:audit.clientId,operation:"execution.correction.replay",idempotencyKey:input.idempotencyKey,requestHash:audit.requestHash,decisionId:decision.id,responseJson:JSON.stringify(response),createdAt:now}).run();
   });
   return response;
 }
+
+type ReplayPlanStep={executionId:string;decision:DecisionRow;input:ExecutionInput;role:ExecutionLifecycleRole};
+type ExecutionReplayPlan={base:PortfolioSnapshot;currentInput:PortfolioInput;currentStateFingerprint:string;steps:ReplayPlanStep[]};
+
+async function buildExecutionReplayPlan(db:AppDatabase,owner:string,target:typeof schema.executions.$inferSelect,corrected:ExecutionInput,current:PortfolioSnapshot,base:PortfolioSnapshot):Promise<ExecutionReplayPlan>{
+  const currentRow=await db.select().from(schema.currentPortfolioStates).where(eq(schema.currentPortfolioStates.userId,owner)).limit(1).get();
+  const currentStored=currentRow?parseCurrentPortfolioJson(currentRow.portfolioJson):null;
+  if(!currentStored||currentStored.snapshotId!==current.id)throw new ExecutionWriteError("当前组合状态与最新快照不一致，无法确定性重算",409,"execution_replay_head_inconsistent");
+  const currentStateFingerprint=createHash("sha256").update(stableJson({snapshotId:currentStored.snapshotId,portfolioJson:currentRow!.portfolioJson,updatedAt:currentRow!.updatedAt})).digest("hex");
+  const allExecutions=await db.select().from(schema.executions).all();
+  const later=allExecutions.filter(item=>item.id===target.id||item.createdAt>target.createdAt).sort((left,right)=>left.createdAt.localeCompare(right.createdAt)||left.id.localeCompare(right.id));
+  if(later[0]?.id!==target.id)throw new ExecutionWriteError("无法建立从待更正成交开始的确定顺序",409,"execution_replay_order_ambiguous");
+  const [corrections,attributions,snapshots,cashEntries]=await Promise.all([
+    db.select().from(schema.corrections).where(eq(schema.corrections.recordType,"execution")).all(),
+    db.select().from(schema.executionAttributions).all(),
+    db.select().from(schema.portfolioSnapshots).where(eq(schema.portfolioSnapshots.userId,owner)).all(),
+    db.select().from(schema.cashLedgerEntries).where(eq(schema.cashLedgerEntries.userId,owner)).all(),
+  ]);
+  const afterTarget=snapshots.filter(item=>item.createdAt>=(snapshots.find(item=>item.id===target.portfolioSnapshotId)?.createdAt||target.createdAt)&&item.createdAt<=current.created_at);
+  const unsupported=afterTarget.find(item=>!["execution","execution_correction","execution_replay"].includes(item.source));
+  if(unsupported)throw new ExecutionWriteError(`后续快照 ${unsupported.id} 来自 ${unsupported.source}，无法在未知依赖下自动重算`,409,"execution_replay_unknown_dependency");
+  const laterCash=cashEntries.find(item=>item.createdAt>target.createdAt);
+  if(laterCash)throw new ExecutionWriteError(`后续存在现金流水 ${laterCash.id}，当前版本拒绝跨非成交现金事件重算`,409,"execution_replay_cash_dependency");
+  const steps:ReplayPlanStep[]=[];
+  for(const row of later){
+    const latestCorrection=corrections.filter(item=>item.recordId===row.id).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id))[0];
+    const latestAttribution=attributions.filter(item=>item.executionId===row.id).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id))[0];
+    const decisionId=latestAttribution?.effectiveDecisionId||row.decisionId;const decision=await findDecision(db,decisionId,owner);if(!decision)throw new ExecutionWriteError(`后续成交 ${row.id} 的有效决策不存在`,409,"execution_replay_decision_missing");
+    const legId=latestAttribution?.effectiveDecisionLegId||row.decisionLegId;let executionDecision=decision;
+    if(legId){const leg=await db.select().from(schema.decisionLegs).where(and(eq(schema.decisionLegs.id,legId),eq(schema.decisionLegs.decisionId,decision.id))).limit(1).get();if(!leg)throw new ExecutionWriteError(`后续成交 ${row.id} 的有效 Leg 不存在`,409,"execution_replay_leg_missing");executionDecision={...decision,symbol:leg.symbol,company:leg.company,action:leg.action,planQuantity:leg.planQuantity,planPriceMin:leg.planPriceMin,planPriceMax:leg.planPriceMax};}
+    const effective=row.id===target.id?corrected:executionInputFromStoredExecution(row,latestCorrection?parseJsonObject(latestCorrection.correctedDataJson):null,latestAttribution||null);
+    steps.push({executionId:row.id,decision:executionDecision,input:effective,role:(latestAttribution?.lifecycleRole||effective.lifecycleRole||(effective.side==="buy"?"entry":"exit")) as ExecutionLifecycleRole});
+  }
+  return {base,currentInput:currentStored.input,currentStateFingerprint,steps};
+}
+
+function executionInputFromStoredExecution(row:typeof schema.executions.$inferSelect,corrected:Record<string,unknown>|null,attribution:typeof schema.executionAttributions.$inferSelect|null):ExecutionInput{
+  const value=corrected||{};const plan=(value.plan_source as ExecutionInput["planSource"]|undefined)||((row.planSourceType&&row.planSourceId)?{type:row.planSourceType,id:row.planSourceId,version:row.planSourceVersion||1}:undefined);
+  return executionInputSchema.parse({decisionLegId:attribution?.effectiveDecisionLegId||value.decision_leg_id||row.decisionLegId||undefined,accountKey:value.account_key||row.accountKey||undefined,side:value.side||row.side,lifecycleRole:attribution?.lifecycleRole||value.lifecycle_role||row.lifecycleRole||undefined,positionEffect:attribution?.positionEffect||value.position_effect||row.positionEffect||undefined,planSource:attribution?.planSourceType&&attribution.planSourceId?{type:attribution.planSourceType,id:attribution.planSourceId,version:attribution.planSourceVersion||1}:plan,executedAt:value.executed_at||row.executedAt,price:value.price??row.price,quantity:value.quantity??row.quantity,instrumentType:value.instrument_type||row.instrumentType,contractMultiplier:value.contract_multiplier??row.contractMultiplier,fees:value.fees??row.fees,quoteCurrency:value.quote_currency||row.quoteCurrency||undefined,settlementCurrency:value.settlement_currency||row.settlementCurrency||undefined,settlementAmount:value.settlement_amount??row.settlementAmount??undefined,settlementFxRate:value.settlement_fx_rate??row.settlementFxRate??undefined,feesCurrency:value.fees_currency||row.feesCurrency||undefined,note:value.note??row.note});
+}
+
+function executeReplayPlan(plan:ExecutionReplayPlan,createdAt:string){
+  let snapshot=plan.base;let portfolio:PortfolioInput|null=null;const steps:Array<{executionId:string;sequence:number;beforeSnapshotId:string;afterSnapshotId:string;createdAt:string;portfolio:PortfolioInput;settlement:ExecutionSettlement;effectiveData:Record<string,unknown>}>=[];
+  for(const [index,item] of plan.steps.entries()){
+    const effect=derivePositionEffect(snapshot,item.input.accountKey!,item.decision.symbol,item.input);validateLifecycle(item.role,effect,item.input);
+    let result:{portfolio:PortfolioInput;settlement:ExecutionSettlement};try{result=portfolioAfterExecution(snapshot,item.decision,item.input);}catch(error){if(error instanceof PortfolioExecutionError)throw new ExecutionWriteError(`重放成交 ${item.executionId} 失败：${error.message}`,409,"execution_replay_execution_conflict");throw error;}
+    portfolio=index===plan.steps.length-1?overlayCurrentPrices(result.portfolio,plan.currentInput):result.portfolio;const afterSnapshotId=crypto.randomUUID();const stepCreatedAt=new Date(Date.parse(createdAt)+index).toISOString();
+    const effectiveData={decision_leg_id:item.input.decisionLegId||null,account_key:item.input.accountKey,side:item.input.side,lifecycle_role:item.role,position_effect:effect,plan_source:item.input.planSource||null,executed_at:item.input.executedAt,price:item.input.price,quantity:item.input.quantity,instrument_type:item.input.instrumentType,contract_multiplier:item.input.contractMultiplier,fees:item.input.fees,quote_currency:result.settlement.quoteCurrency,settlement_currency:result.settlement.settlementCurrency,settlement_amount:result.settlement.cashPrincipal,settlement_fx_rate:result.settlement.settlementFxRate,fees_currency:result.settlement.feesCurrency,note:item.input.note};
+    steps.push({executionId:item.executionId,sequence:index+1,beforeSnapshotId:snapshot.id,afterSnapshotId,createdAt:stepCreatedAt,portfolio,settlement:result.settlement,effectiveData});snapshot=portfolioInputAsSnapshot(portfolio,afterSnapshotId,stepCreatedAt);
+  }
+  if(!portfolio||!steps.length)throw new ExecutionWriteError("重算计划为空",409,"execution_replay_empty");
+  const baseCash=new Map(plan.base.accounts.map(account=>[account.account_key,account.cash_value]));const cashDeltaByAccount=Object.fromEntries(portfolio.accounts.map((account,index)=>[account.accountKey||String(index),roundCash(account.cashValue-(baseCash.get(account.accountKey||String(index))||0))]));
+  return {portfolio,steps,finalSnapshotId:steps.at(-1)!.afterSnapshotId,cashDeltaByAccount};
+}
+
+function overlayCurrentPrices(replayed:PortfolioInput,current:PortfolioInput):PortfolioInput{const prices=new Map(current.accounts.flatMap(account=>account.positions.map(position=>[`${account.accountKey}:${canonicalSymbol(position.symbol)}`,position.price] as const)));return portfolioInputSchema.parse({...replayed,accounts:replayed.accounts.map(account=>({...account,positions:account.positions.map(position=>({...position,price:prices.get(`${account.accountKey}:${canonicalSymbol(position.symbol)}`)??position.price}))}))});}
+
+function portfolioInputAsSnapshot(input:PortfolioInput,id:string,createdAt:string):PortfolioSnapshot{const totals=portfolioTotals(input);const accounts=totals.accounts.map((account,index)=>{const accountId=`replay-${id}-${index}`;return {id:accountId,snapshot_id:id,asset_account_id:null,account_key:account.accountKey||String(index),account_type:"brokerage",institution:"",name:account.name,cash_value:account.cashValue,cash_currency:account.cashCurrency,positions:account.positions.map((position,positionIndex)=>({id:`replay-${id}-${index}-${positionIndex}`,snapshot_id:id,account_id:accountId,account_name:account.name,symbol:position.symbol,name:position.name,quantity:position.quantity,cost_price:position.costPrice??null,price:position.price,instrument_type:position.instrumentType,contract_multiplier:position.contractMultiplier,market_value:position.marketValue,weight:position.weight,currency:position.currency,sector:position.sector||null}))};});return {id,user_id:LOCAL_OWNER,total_value:totals.totalValue,cash_value:input.cashValue,currency:input.currency,source:"execution_replay",created_at:createdAt,totals_by_currency:totals.totalsByCurrency,accounts,positions:accounts.flatMap(account=>account.positions)};}
 
 type SettlementAudit={stockConnect:boolean;broker:string;contractNote:NonNullable<ExecutionInput["contractNote"]>;calculation:{grossQuoteAmount:number;rounding:string}};
 type ExecutionSettlement={quoteCurrency:string;settlementCurrency:string;cashPrincipal:number;cashFees:number;settlementFxRate:number|null;feesCurrency:string;source:string;asOf:string|null;rateType:string|null;status:"final"|"provisional"|"estimated";audit:SettlementAudit|null};

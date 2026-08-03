@@ -68,6 +68,16 @@ test("workspace install is isolated and context works from an arbitrary cwd with
       });
       return;
     }
+    if (request.method === "POST" && request.url === "/api/agent/v1/decisions/archive-drafts") {
+      const chunks = [];
+      request.on("data", (chunk) => chunks.push(chunk));
+      request.on("end", () => {
+        const payload = JSON.parse(Buffer.concat(chunks).toString());
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ archivedDrafts: payload.drafts, request: payload }));
+      });
+      return;
+    }
     if (request.method === "POST" && request.url === "/api/agent/v1/decisions/decision-1/executions") {
       response.writeHead(201, { "content-type": "application/json" });
       response.end(JSON.stringify({
@@ -134,15 +144,16 @@ test("workspace install is isolated and context works from an arbitrary cwd with
     clientInfo: { name: "test", version: "1.0.0" },
   });
   assert.equal(initialized.serverInfo.name, "investrace");
-  assert.equal(initialized.serverInfo.version, "0.4.0");
+  assert.equal(initialized.serverInfo.version, "0.5.0");
   const list = await rpc("tools/list", {});
-  assert.equal(list.tools.length, 22);
+  assert.equal(list.tools.length, 23);
   assert.ok(list.tools.some((tool) => tool.name === "investrace_context"));
   assert.ok(list.tools.some((tool) => tool.name === "investrace_execute"));
   assert.ok(list.tools.some((tool) => tool.name === "investrace_disciplines"));
   assert.ok(list.tools.some((tool) => tool.name === "investrace_assess_discipline"));
   assert.ok(list.tools.some((tool) => tool.name === "investrace_correct_execution"));
   assert.ok(list.tools.some((tool) => tool.name === "investrace_attribute_execution"));
+  assert.ok(list.tools.some((tool) => tool.name === "investrace_archive_drafts"));
 
   const context = await rpc("tools/call", { name: "investrace_context", arguments: {} });
   assert.equal(context.isError, undefined);
@@ -202,6 +213,12 @@ test("workspace install is isolated and context works from an arbitrary cwd with
     arguments: { executionId: "execution-1", request: { idempotencyKey: "correction-key-2", confirmation: { executionCorrection: true }, reason: "fixture", correctedExecution: { accountKey: "broker", side: "buy", executedAt: "2026-07-31T09:30:30+08:00", price: 0.0675, quantity: 1, instrumentType: "option", contractMultiplier: 10000, fees: 6 } } },
   });
   assert.equal(corrected.structuredContent.data.id, "correction-1");
+
+  const archiveCallsBefore = apiCalls;
+  const rejectedArchive = await rpc("tools/call", { name: "investrace_archive_drafts", arguments: { request: { idempotencyKey: "archive-key-1", confirmation: { archiveDrafts: false }, drafts: [] } } });
+  assert.equal(rejectedArchive.isError, true);assert.equal(apiCalls, archiveCallsBefore);
+  const archived = await rpc("tools/call", { name: "investrace_archive_drafts", arguments: { request: { idempotencyKey: "archive-key-2", confirmation: { archiveDrafts: true }, drafts: [{ id: "draft-1", reason: "fixture" }] } } });
+  assert.equal(archived.structuredContent.data.archivedDrafts[0].id, "draft-1");
 
   const attributionCallsBefore = apiCalls;
   const rejectedAttribution = await rpc("tools/call", {

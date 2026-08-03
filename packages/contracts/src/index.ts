@@ -422,6 +422,7 @@ export const agentExecutionCorrectionInputSchema=z.object({
   idempotencyKey:z.string().trim().min(8).max(200),
   confirmation:z.object({executionCorrection:z.literal(true)}),
   reason:z.string().trim().min(1).max(1000),
+  expectedCurrentSnapshotId:z.string().trim().min(1).optional(),
   correctedExecution:executionInputSchema.superRefine((value,context)=>{
     if(!value.accountKey)context.addIssue({code:"custom",path:["accountKey"],message:"成交更正必须明确券商账户"});
   }),
@@ -480,6 +481,12 @@ export const agentDraftCleanupInputSchema = z.object({
   if (!value.confirmation.cleanup) {
     context.addIssue({ code: "custom", path: ["confirmation", "cleanup"], message: "删除草稿并修复前序关系前必须取得用户明确确认" });
   }
+});
+
+export const agentDraftArchiveInputSchema = z.object({
+  idempotencyKey: z.string().trim().min(8).max(200),
+  confirmation: z.object({ archiveDrafts: z.literal(true) }),
+  drafts: z.array(z.object({ id: z.string().uuid(), reason: z.string().trim().min(1).max(1000) })).min(1).max(100),
 });
 
 export const reviewInputSchema = z.object({

@@ -487,6 +487,23 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { description: One or more drafts not found }
         "409": { $ref: "#/components/responses/Conflict" }
+  /api/agent/v1/decisions/archive-drafts:
+    post:
+      operationId: archiveDraftDecisions
+      summary: Preserve and audit explicitly confirmed duplicate or erroneous drafts as voided
+      parameters:
+        - $ref: "#/components/parameters/AgentClientId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DraftArchiveCommit" }
+      responses:
+        "200": { description: Draft rows preserved, archived, amended, and audited }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: One or more drafts not found }
+        "409": { $ref: "#/components/responses/Conflict" }
   /api/agent/v1/decisions/{decisionId}/executions:
     post:
       operationId: recordDecisionExecution
@@ -539,7 +556,7 @@ paths:
   /api/agent/v1/executions/{executionId}/corrections:
     post:
       operationId: correctExecution
-      summary: Append an explicitly confirmed correction for the latest execution and recompute its derived snapshot
+      summary: Append an explicitly confirmed correction and atomically replay the deterministic downstream execution chain
       parameters:
         - $ref: "#/components/parameters/AgentClientId"
         - { name: executionId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -549,7 +566,7 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/ExecutionCorrectionCommit" }
       responses:
-        "201": { description: Correction, replacement derived snapshot, and audit request appended }
+        "201": { description: Correction, replay run/steps, replacement derived snapshots, and audit request appended }
         "200": { description: Idempotent replay }
         "400": { $ref: "#/components/responses/InvalidRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -1079,6 +1096,26 @@ components:
           minItems: 1
           maxItems: 100
           items: { type: string, format: uuid }
+    DraftArchiveCommit:
+      type: object
+      required: [idempotencyKey, confirmation, drafts]
+      properties:
+        idempotencyKey: { type: string, minLength: 8, maxLength: 200 }
+        confirmation:
+          type: object
+          required: [archiveDrafts]
+          properties:
+            archiveDrafts: { const: true }
+        drafts:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            required: [id, reason]
+            properties:
+              id: { type: string, format: uuid }
+              reason: { type: string, minLength: 1, maxLength: 1000 }
     ExecutionCommit:
       type: object
       required: [idempotencyKey, confirmation, execution]
@@ -1100,6 +1137,7 @@ components:
           required: [executionCorrection]
           properties: { executionCorrection: { const: true } }
         reason: { type: string, minLength: 1, maxLength: 1000 }
+        expectedCurrentSnapshotId: { type: string, format: uuid, description: Required for a non-latest execution. Optimistic concurrency head obtained from current context; a stale head rejects the whole replay. }
         correctedExecution: { $ref: "#/components/schemas/ExecutionInput" }
     ExecutionAttributionCommit:
       type: object

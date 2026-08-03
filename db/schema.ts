@@ -640,7 +640,39 @@ export const corrections = sqliteTable("corrections", {
   recordId: text("record_id").notNull(),
   reason: text("reason").notNull(),
   correctedDataJson: text("corrected_data_json").notNull(),
+  replayRunId: text("replay_run_id"),
   createdAt: text("created_at").notNull(),
 }, (table) => [
   index("corrections_decision_idx").on(table.decisionId, table.createdAt),
+]);
+
+export const executionReplayRuns = sqliteTable("execution_replay_runs", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  correctedExecutionId: text("corrected_execution_id").notNull().references(() => executions.id),
+  baseSnapshotId: text("base_snapshot_id").notNull().references(() => portfolioSnapshots.id),
+  expectedHeadSnapshotId: text("expected_head_snapshot_id").notNull().references(() => portfolioSnapshots.id),
+  finalSnapshotId: text("final_snapshot_id").notNull().references(() => portfolioSnapshots.id),
+  executionCount: integer("execution_count").notNull(),
+  stateFingerprint: text("state_fingerprint").notNull(),
+  auditRequestId: text("audit_request_id").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("execution_replay_user_created_idx").on(table.userId, table.createdAt),
+  index("execution_replay_execution_idx").on(table.correctedExecutionId, table.createdAt),
+]);
+
+export const executionReplaySteps = sqliteTable("execution_replay_steps", {
+  id: text("id").primaryKey(),
+  replayRunId: text("replay_run_id").notNull().references(() => executionReplayRuns.id),
+  executionId: text("execution_id").notNull().references(() => executions.id),
+  sequence: integer("sequence").notNull(),
+  portfolioBeforeSnapshotId: text("portfolio_before_snapshot_id").notNull().references(() => portfolioSnapshots.id),
+  portfolioSnapshotId: text("portfolio_snapshot_id").notNull().references(() => portfolioSnapshots.id),
+  effectiveExecutionJson: text("effective_execution_json").notNull(),
+  settlementJson: text("settlement_json").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("execution_replay_steps_sequence_idx").on(table.replayRunId, table.sequence),
+  index("execution_replay_steps_execution_idx").on(table.executionId, table.createdAt),
 ]);

@@ -52,6 +52,7 @@ export const routes = {
   attribute_execution: { method: "POST", path: ({ executionId }) => `/api/agent/v1/executions/${encodeURIComponent(executionId)}/attributions` },
   execute_post_trade: { method: "POST", path: "/api/agent/v1/executions" },
   deposit: { method: "POST", path: "/api/agent/v1/cash-ledger/deposits" },
+  archive_drafts: { method: "POST", path: "/api/agent/v1/decisions/archive-drafts" },
   fail_decision: { method: "POST", path: ({ decisionId }) => `/api/agent/v1/decisions/${encodeURIComponent(decisionId)}/fail` },
   review_case: { method: "POST", path: ({ caseId }) => `/api/agent/v1/investment-cases/${encodeURIComponent(caseId)}/reviews` },
   close_case: { method: "POST", path: ({ caseId }) => `/api/agent/v1/investment-cases/${encodeURIComponent(caseId)}/close` },
