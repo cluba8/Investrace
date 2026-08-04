@@ -6,7 +6,7 @@ import type { ECharts, EChartsCoreOption } from "echarts/core";
 type DonutItem={key:string;name:string;symbol:string;value:number;percent:number};
 type ChartDatum={name:string;value:number;symbol:string;details?:DonutItem[]};
 
-const chartColors=["#ff4d8d","#00c2ff","#ffd60a","#7b2cff","#ff7a00","#00d084","#ff3b30","#3a86ff","#b8f000","#ff66c4","#00b8a9","#8338ec"];
+const chartColors=["#5569dc","#4d8b68","#c6923c","#8a67c8","#4e89a8","#c16b5e","#718096","#86a64b","#a9678e","#5e9c91","#9a7a56","#6f7bbd"];
 let enginePromise:Promise<typeof import("echarts/core")>|null=null;
 
 async function loadEngine(){

@@ -14,6 +14,217 @@
   background:#fff;
   font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
 }
+
+/* Asset workspace — first consumer of the unified workbench primitives. */
+.asset-workspace { max-width:1320px; }
+.workbench-page-header { margin:0 0 20px; padding-bottom:20px; display:flex; align-items:flex-end; justify-content:space-between; gap:28px; border-bottom:1px solid var(--line); }
+.workbench-page-heading { min-width:0; }
+.workbench-page-heading .eyebrow { margin:0; }
+.workbench-page-heading h1 { margin:8px 0 5px; color:#16181b; font-size:28px; font-weight:650; line-height:1.25; letter-spacing:-.025em; }
+.workbench-page-heading>p:last-child { max-width:720px; margin:0; color:var(--muted); font-size:13px; line-height:1.6; }
+.workbench-page-actions { flex:none; display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
+.ui-button { min-height:36px; padding:8px 12px; display:inline-flex; align-items:center; justify-content:center; gap:7px; border:1px solid transparent; border-radius:7px; font-size:12px; font-weight:620; line-height:1; transition:border-color .15s ease,background .15s ease,color .15s ease,box-shadow .15s ease; }
+.ui-button svg { width:15px; height:15px; stroke-width:1.9; }
+.ui-button-primary { border-color:#202226; background:#202226; color:#fff; }
+.ui-button-primary:hover { border-color:#35383d; background:#35383d; }
+.ui-button-secondary { border-color:#d9dce0; background:#fff; color:#484c52; }
+.ui-button-secondary:hover { border-color:#c7cbd0; background:#f8f8f9; color:#23262a; }
+.ui-button-ghost { padding-inline:6px; border-color:transparent; background:transparent; color:var(--blue); }
+.ui-button-ghost:hover { background:#f2f4ff; }
+.ui-button-danger { border-color:#e1bdb8; background:#fff; color:#ae4439; }
+.ui-button-danger:hover { border-color:#d69d96; background:#fff6f5; }
+.ui-button-danger-ghost { min-height:32px; padding:6px 8px; border-color:transparent; background:transparent; color:#ad4b40; }
+.ui-button-danger-ghost:hover { background:#fff2f0; }
+.ui-button:focus-visible,.segmented-control button:focus-visible,.asset-account-card:focus-visible { outline:none; box-shadow:0 0 0 3px rgba(85,105,220,.18); }
+.ui-button:disabled { cursor:not-allowed; opacity:.48; }
+
+.asset-overview-grid { display:grid; grid-template-columns:minmax(330px,.8fr) minmax(480px,1.2fr); gap:16px; align-items:stretch; }
+.asset-summary-card,.asset-allocation-card,.asset-section-card,.asset-settings-panel { border:1px solid var(--line); border-radius:10px; background:#fff; }
+.asset-summary-card,.asset-allocation-card { min-height:390px; padding:22px; }
+.asset-summary-card { display:flex; flex-direction:column; }
+.asset-card-header,.asset-section-header { display:flex; align-items:flex-start; justify-content:space-between; gap:18px; }
+.asset-card-header h2,.asset-section-header h2,.asset-settings-panel h2 { margin:4px 0 0; color:#1d1f22; font-size:16px; font-weight:650; line-height:1.3; }
+.asset-status-badge { min-height:25px; padding:5px 8px; display:inline-flex; align-items:center; gap:5px; border-radius:999px; font-size:10px; font-weight:650; white-space:nowrap; }
+.asset-status-badge svg { width:13px; height:13px; }
+.asset-status-badge.complete { background:#eaf3ed; color:#397257; }
+.asset-status-badge.attention { background:#fff5dc; color:#8a651d; }
+.asset-status-badge.unavailable { background:#f8e8e5; color:#a34a40; }
+.asset-total-row { margin:34px 0 28px; display:flex; align-items:flex-end; justify-content:space-between; gap:18px; }
+.asset-total-value { min-width:0; overflow:hidden; color:#17191c; font-size:38px; font-weight:660; line-height:1.05; letter-spacing:-.045em; text-overflow:ellipsis; }
+.asset-currency-field { flex:none; display:grid; gap:5px; color:#858990; font-size:10px; }
+.asset-currency-field select { width:76px; min-height:34px; padding:7px 25px 7px 9px; background-color:#f7f7f8; font-size:11px; font-weight:650; }
+.asset-summary-meta { display:grid; grid-template-columns:1fr 1.35fr; border-block:1px solid #eceef0; }
+.asset-summary-meta>div { min-width:0; padding:16px 0; display:grid; grid-template-columns:18px minmax(0,1fr); gap:3px 7px; }
+.asset-summary-meta>div+div { padding-left:17px; border-left:1px solid #eceef0; }
+.asset-summary-meta svg { grid-row:1/3; align-self:center; width:16px; height:16px; color:#8c9198; }
+.asset-summary-meta span { color:#92969c; font-size:9px; }
+.asset-summary-meta strong { overflow:hidden; font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
+.asset-summary-actions { margin-top:auto; padding-top:20px; display:flex; align-items:center; justify-content:space-between; gap:14px; }
+.asset-fx-note { color:#969aa0; font-size:9px; line-height:1.4; text-align:right; }
+.asset-operation-feedback { margin:10px 0 0; font-size:10px; }
+.asset-operation-feedback.success { color:#397257; }
+.asset-operation-feedback.error { color:#a3483e; }
+.asset-allocation-header { align-items:center; }
+.segmented-control { padding:3px; border:1px solid #dfe1e4; border-radius:8px; background:#f2f3f4; }
+.segmented-control button { min-height:30px; padding:6px 10px; border:0; border-radius:6px; background:transparent; color:#777c83; font-size:10px; font-weight:650; }
+.segmented-control button.active { background:#fff; color:#24272b; box-shadow:0 1px 3px rgba(26,29,33,.1); }
+.asset-allocation-card .echarts-donut-with-legend { margin-top:4px; }
+.asset-allocation-card .allocation-empty { min-height:260px; }
+.asset-issues { margin-top:14px; padding:10px 11px; border:1px solid #ead8a5; border-radius:7px; background:#fffbef; }
+.asset-issues summary { display:flex; align-items:center; gap:7px; color:#795d20; font-size:10px; font-weight:650; }
+.asset-issues summary svg { width:14px; }
+.asset-issues ul { margin:9px 0 0; padding-left:22px; color:#806b3d; font-size:10px; line-height:1.6; }
+
+.asset-workspace>.portfolio-history-card { margin-top:16px; }
+.asset-workspace>.portfolio-history-card .portfolio-history-empty { min-height:180px; }
+.asset-section-card { margin-top:16px; padding:22px; }
+.asset-section-header { padding-bottom:17px; border-bottom:1px solid #eceef0; }
+.asset-section-header>div>p:last-child { margin:5px 0 0; color:#93969b; font-size:11px; }
+.asset-account-grid { margin-top:18px; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.asset-account-card { min-width:0; padding:17px; display:flex; flex-direction:column; border:1px solid #e0e2e5; border-radius:9px; background:#fff; transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease; }
+.asset-account-card:hover { border-color:#cdd1d6; box-shadow:0 7px 24px rgba(28,31,35,.06); transform:translateY(-1px); }
+.asset-account-card header { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.asset-account-type,.asset-account-inclusion { color:#858a91; font-size:9px; font-weight:650; }
+.asset-account-inclusion { padding:4px 6px; border-radius:999px; }
+.asset-account-inclusion.included { background:#edf4ef; color:#41765a; }
+.asset-account-inclusion.excluded { background:#f1f2f3; color:#85898f; }
+.asset-account-identity { min-width:0; margin-top:14px; display:grid; gap:3px; }
+.asset-account-identity b { overflow:hidden; font-size:15px; text-overflow:ellipsis; white-space:nowrap; }
+.asset-account-identity small { overflow:hidden; color:#92969c; font-size:10px; text-overflow:ellipsis; white-space:nowrap; }
+.asset-account-card>strong { margin:25px 0 6px; font-size:23px; font-weight:650; letter-spacing:-.025em; }
+.asset-account-freshness { min-width:0; display:flex; align-items:center; gap:5px; color:#6f8576; font-size:9px; }
+.asset-account-freshness.attention { color:#946f24; }
+.asset-account-freshness svg { flex:none; width:12px; height:12px; }
+.asset-account-freshness span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.asset-account-link { margin-top:18px; padding-top:12px; display:flex; align-items:center; justify-content:space-between; border-top:1px solid #eceef0; color:#5b62a9; font-size:10px; font-weight:650; }
+.asset-account-link svg { width:13px; height:13px; }
+.asset-empty-state { width:100%; min-height:210px; padding:30px; display:grid; place-items:center; align-content:center; text-align:center; }
+.asset-empty-state.compact { min-height:300px; }
+.asset-empty-state>svg { width:25px; height:25px; margin-bottom:12px; color:#a2a6ac; stroke-width:1.5; }
+.asset-empty-state h3 { margin:0; font-size:13px; }
+.asset-empty-state p { max-width:330px; margin:5px 0 14px; color:#90949a; font-size:10px; line-height:1.55; }
+.asset-account-grid>.asset-empty-state { grid-column:1/-1; }
+
+.asset-loading-state,.asset-state-panel { min-height:220px; padding:28px; border:1px solid var(--line); border-radius:10px; background:#fff; }
+.asset-loading-state { display:grid; align-content:center; gap:10px; }
+.asset-loading-line { width:40%; height:12px; border-radius:6px; background:linear-gradient(90deg,#f0f1f2,#f7f7f8,#f0f1f2); background-size:200% 100%; animation:asset-shimmer 1.4s linear infinite; }
+.asset-loading-line.wide { width:72%; height:30px; }
+.asset-loading-state span { margin-top:8px; color:#92969c; font-size:11px; }
+.asset-state-panel { display:flex; align-items:center; justify-content:center; gap:13px; text-align:left; }
+.asset-state-panel>svg { width:24px; color:#b45247; }
+.asset-state-panel h2 { margin:0 0 4px; font-size:15px; }
+.asset-state-panel p { margin:0; color:#858a91; font-size:11px; }
+@keyframes asset-shimmer { to { background-position:-200% 0; } }
+
+.asset-back-link { width:max-content; margin:0 0 12px; display:inline-flex; align-items:center; gap:6px; color:#747980; font-size:11px; }
+.asset-back-link:hover { color:#24272b; }
+.asset-back-link svg { width:14px; height:14px; }
+.asset-detail-header { align-items:flex-end; }
+.asset-detail-meta { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.asset-detail-meta span { padding:4px 7px; border-radius:5px; background:#f1f2f3; color:#6f747b; font-size:9px; font-weight:600; }
+.asset-detail-meta span.included { background:#eaf3ed; color:#397257; }
+.asset-detail-meta span.excluded { background:#f3f3f4; color:#84888e; }
+.manual-asset-list { gap:0; margin-top:0; }
+.manual-asset-row { min-height:86px; padding:14px 4px; grid-template-columns:minmax(0,1fr) minmax(120px,auto) auto; border:0; border-bottom:1px solid #eceef0; background:#fff; }
+.manual-asset-row:last-child { border-bottom:0; }
+.manual-asset-row h3 { margin:4px 0 3px; font-size:14px; font-weight:630; }
+.manual-asset-row p { font-size:9px; }
+.manual-asset-type { color:#7f848b; font-size:9px; font-weight:650; }
+.manual-asset-row>strong { font-size:17px; font-weight:650; text-align:right; }
+.manual-asset-actions { justify-content:flex-end; }
+.asset-settings-panel { margin-top:16px; padding:22px; display:grid; grid-template-columns:minmax(0,1fr); gap:18px; }
+.asset-settings-copy p { margin:5px 0 0; color:#8b9096; font-size:10px; }
+.asset-settings-copy code { font-size:9px; }
+.asset-inclusion-toggle { padding:14px; display:flex; align-items:flex-start; gap:10px; border:1px solid #e1e3e6; border-radius:8px; background:#fafafa; cursor:pointer; }
+.asset-inclusion-toggle input { flex:none; width:17px; height:17px; margin:1px 0 0; accent-color:#202226; }
+.asset-inclusion-toggle span { display:grid; gap:3px; }
+.asset-inclusion-toggle b { font-size:11px; }
+.asset-inclusion-toggle small { color:#8d9197; font-size:9px; }
+.asset-danger-zone { padding-top:18px; display:flex; align-items:center; justify-content:space-between; gap:18px; border-top:1px solid #eceef0; }
+.asset-danger-zone>div { display:grid; gap:3px; }
+.asset-danger-zone b { color:#873f38; font-size:11px; }
+.asset-danger-zone small { color:#989095; font-size:9px; }
+
+.brokerage-account-form { margin-top:18px; }
+.brokerage-account-basics { padding:16px; border:1px solid #e4e6e8; border-radius:8px; background:#fafafa; }
+.brokerage-account-form label,.brokerage-position-edit label,.asset-modal-form label,.asset-import-form>label { gap:6px; color:#60646a; font-size:10px; font-weight:600; }
+.brokerage-account-form input,.brokerage-account-form select { min-height:38px; border-color:#dfe1e4; border-radius:7px; background:#fff; }
+.brokerage-position-edit { border-color:#e3e5e8; border-radius:8px; background:#fff; }
+.asset-sticky-actions { position:sticky; bottom:10px; z-index:10; margin:4px -4px -4px; padding:12px; display:flex; align-items:center; justify-content:space-between; gap:18px; border:1px solid #dfe1e4; border-radius:9px; background:rgba(255,255,255,.94); box-shadow:0 8px 28px rgba(22,25,28,.1); backdrop-filter:blur(8px); }
+.asset-sticky-actions>span { color:#8b8f95; font-size:9px; }
+
+.asset-modal { width:min(540px,calc(100vw - 32px)); padding:28px; }
+.asset-modal h2 { margin:6px 0 5px; font-size:20px; }
+.asset-modal-description { margin:0; padding-right:26px; color:#858a91; font-size:11px; line-height:1.6; }
+.asset-modal-form { gap:13px; margin-top:20px; }
+.asset-modal-form input,.asset-modal-form select,.asset-modal-form textarea,.asset-import-form textarea { min-height:40px; }
+.asset-modal-form textarea { min-height:86px; }
+.asset-modal-form .actions,.asset-import-form .actions { margin-top:4px; padding-top:16px; border-top:1px solid #eceef0; }
+.asset-form-hint { margin:0; padding:10px 11px; border-radius:7px; background:#f6f7f8; color:#7f848b; font-size:9px; line-height:1.55; }
+.asset-import-form { margin-top:18px; }
+.asset-import-form textarea { min-height:130px; font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; font-size:11px; line-height:1.55; }
+.asset-import-form>.inline-message { margin:0; padding:10px 11px; border-radius:7px; background:#f6f7f8; color:#7f848b; font-size:9px; line-height:1.55; }
+.file-picker { border-radius:8px; background:#fafafa; }
+.asset-import-preview { border-color:#e1e3e6; border-radius:8px; }
+.modal-close:focus-visible { outline:none; box-shadow:0 0 0 3px rgba(85,105,220,.18); }
+
+@media (prefers-reduced-motion:reduce) {
+  .asset-account-card,.ui-button { transition:none; }
+  .asset-loading-line { animation:none; }
+}
+
+@media (max-width:1050px) {
+  .asset-overview-grid { grid-template-columns:1fr; }
+  .asset-summary-card,.asset-allocation-card { min-height:0; }
+  .asset-empty-state.compact { min-height:220px; }
+  .asset-account-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .brokerage-position-edit { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+
+@media (max-width:700px) {
+  .workbench-page-header { margin-bottom:14px; padding-bottom:14px; align-items:stretch; flex-direction:column; gap:16px; }
+  .workbench-page-heading h1 { font-size:23px; }
+  .workbench-page-heading>p:last-child { font-size:12px; line-height:1.55; }
+  .workbench-page-actions { display:grid; grid-template-columns:1fr 1fr; }
+  .workbench-page-actions>:only-child { grid-column:1/-1; }
+  .workbench-page-actions .ui-button { min-width:0; }
+  .asset-summary-card,.asset-allocation-card,.asset-section-card,.asset-settings-panel { padding:16px; }
+  .asset-card-header { align-items:flex-start; }
+  .asset-status-badge { max-width:52%; white-space:normal; }
+  .asset-total-row { margin:28px 0 22px; align-items:flex-start; flex-direction:column; gap:14px; }
+  .asset-total-value { width:100%; font-size:34px; }
+  .asset-currency-field { width:100%; }
+  .asset-currency-field select { width:100%; }
+  .asset-summary-meta { grid-template-columns:1fr; }
+  .asset-summary-meta>div+div { padding-left:0; border-top:1px solid #eceef0; border-left:0; }
+  .asset-summary-actions { align-items:stretch; flex-direction:column; }
+  .asset-summary-actions .ui-button { width:100%; }
+  .asset-fx-note { text-align:left; }
+  .asset-allocation-header { align-items:stretch; flex-direction:column; }
+  .segmented-control { align-self:stretch; }
+  .segmented-control button { flex:1; }
+  .asset-allocation-card .echarts-donut-shell.overview { height:270px; }
+  .asset-workspace>.portfolio-history-card .portfolio-history-empty { min-height:145px; }
+  .asset-section-header { align-items:stretch; flex-direction:column; }
+  .asset-section-header>.ui-button { width:100%; }
+  .asset-account-grid { grid-template-columns:1fr; }
+  .asset-empty-state { min-height:190px; padding:24px 12px; }
+  .asset-empty-state.compact { min-height:200px; }
+  .asset-detail-header .workbench-page-actions { grid-template-columns:1fr; }
+  .manual-asset-row { padding:15px 0; grid-template-columns:minmax(0,1fr) auto; gap:10px; }
+  .manual-asset-row>strong { align-self:start; }
+  .manual-asset-actions { grid-column:1/-1; justify-content:flex-start; }
+  .manual-asset-actions .ui-button { flex:1; }
+  .asset-danger-zone { align-items:stretch; flex-direction:column; }
+  .asset-danger-zone .ui-button { width:100%; }
+  .brokerage-account-basics,.brokerage-position-edit { grid-template-columns:1fr; }
+  .brokerage-position-edit { padding:13px; }
+  .asset-sticky-actions { bottom:6px; align-items:stretch; flex-direction:column; }
+  .asset-sticky-actions .ui-button { width:100%; }
+  .asset-modal { width:100%; padding:24px 16px calc(22px + env(safe-area-inset-bottom)); }
+  .asset-modal-form .actions,.asset-import-form .actions { position:sticky; bottom:calc(-22px - env(safe-area-inset-bottom)); margin-inline:-16px; padding:12px 16px calc(12px + env(safe-area-inset-bottom)); background:#fff; box-shadow:0 -8px 20px rgba(20,22,26,.06); }
+  .asset-modal-form .actions .ui-button,.asset-import-form .actions .ui-button { flex:1; }
+}
 html,body { min-width:320px; min-height:100%; background:#fff; }
 body { margin:0; background:#fff; }
 button,input,textarea,select { font:inherit; }
