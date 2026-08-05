@@ -1029,6 +1029,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
               quantity:position.quantity,
               costPrice:position.cost_price,
               price:position.price,
+              quoteMode:position.quote_mode,
               instrumentType:position.instrument_type,
               contractMultiplier:position.contract_multiplier,
               currency:position.currency,
@@ -1259,7 +1260,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
         const id=crypto.randomUUID();accountIds.set(account.id,id);
         tx.insert(schema.snapshotAccounts).values({id,snapshotId,accountKey:account.account_key,name:account.name,cashValue:account.cash_value,cashCurrency:account.cash_currency}).run();
       }
-      for(const position of source.positions)tx.insert(schema.snapshotPositions).values({id:crypto.randomUUID(),snapshotId,accountId:position.account_id?accountIds.get(position.account_id)||null:null,symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,instrumentType:position.instrument_type,contractMultiplier:position.contract_multiplier,marketValue:position.market_value,weight:position.weight,currency:position.currency,sector:position.sector||null}).run();
+      for(const position of source.positions)tx.insert(schema.snapshotPositions).values({id:crypto.randomUUID(),snapshotId,accountId:position.account_id?accountIds.get(position.account_id)||null:null,symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,quoteMode:position.quote_mode,instrumentType:position.instrument_type,contractMultiplier:position.contract_multiplier,marketValue:position.market_value,weight:position.weight,currency:position.currency,sector:position.sector||null}).run();
     };
     db.transaction(tx=>{
       for(const target of existing.filter(item=>targetIds.includes(item.id)))cloneInto(tx,target.id,target.createdAt,"historical_correction");
@@ -1305,6 +1306,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
           quantity: item.quantity,
           costPrice: item.costPrice ?? null,
           price: item.price,
+          quoteMode:item.quoteMode,
           instrumentType:item.instrumentType,
           contractMultiplier:item.contractMultiplier,
           marketValue: item.marketValue,
@@ -2232,7 +2234,7 @@ async function recordCashDeposit(db:AppDatabase,owner:string,input:CashDepositIn
   const selected=before.accounts.find(account=>account.account_key===input.accountKey);if(!selected)throw new ExecutionWriteError("所选券商账户不存在，请使用 context 返回的准确 accountKey",404,"account_not_found");
   const currency=input.currency.toUpperCase();if(currency!==selected.cash_currency.toUpperCase())throw new ExecutionWriteError(`入金币种 ${currency} 与账户现金币种 ${selected.cash_currency} 不一致；系统不会自动换汇`,409,"cash_currency_mismatch");
   const occurredAt=new Date(input.occurredAt).toISOString();const now=new Date().toISOString();const ledgerId=crypto.randomUUID();const portfolioSnapshotId=crypto.randomUUID();const auditRequestId=crypto.randomUUID();
-  const accounts=before.accounts.map(account=>({accountKey:account.account_key,name:account.name,cashValue:account.cash_value+(account.account_key===input.accountKey?input.amount:0),cashCurrency:account.cash_currency,positions:account.positions.map(position=>({symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,instrumentType:position.instrument_type,contractMultiplier:position.contract_multiplier,currency:position.currency,sector:position.sector||""}))}));
+  const accounts=before.accounts.map(account=>({accountKey:account.account_key,name:account.name,cashValue:account.cash_value+(account.account_key===input.accountKey?input.amount:0),cashCurrency:account.cash_currency,positions:account.positions.map(position=>({symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,quoteMode:position.quote_mode,instrumentType:position.instrument_type,contractMultiplier:position.contract_multiplier,currency:position.currency,sector:position.sector||""}))}));
   const portfolio=portfolioInputSchema.parse({currency:before.currency,source:"manual",accounts});const afterCash=selected.cash_value+input.amount;
   const priorQuotesUpdatedAt=(before as {quotes_updated_at?:unknown}).quotes_updated_at;const quotesUpdatedAt=typeof priorQuotesUpdatedAt==="string"?priorQuotesUpdatedAt:now;
   const response={id:ledgerId,cashLedgerId:ledgerId,type:"deposit",accountKey:input.accountKey,currency,amount:input.amount,occurredAt,note:input.note,reference:input.reference??null,source:audit.source,portfolioBeforeSnapshotId:beforeSnapshot.id,portfolioSnapshotId,beforeAccountCash:selected.cash_value,afterAccountCash:afterCash,auditRequestId,replayed:false};
@@ -2396,9 +2398,9 @@ function executeReplayPlan(plan:ExecutionReplayPlan,createdAt:string){
   return {portfolio,steps,finalSnapshotId:steps.at(-1)!.afterSnapshotId,cashDeltaByAccount};
 }
 
-function overlayCurrentPrices(replayed:PortfolioInput,current:PortfolioInput):PortfolioInput{const prices=new Map(current.accounts.flatMap(account=>account.positions.map(position=>[`${account.accountKey}:${canonicalSymbol(position.symbol)}`,position.price] as const)));return portfolioInputSchema.parse({...replayed,accounts:replayed.accounts.map(account=>({...account,positions:account.positions.map(position=>({...position,price:prices.get(`${account.accountKey}:${canonicalSymbol(position.symbol)}`)??position.price}))}))});}
+function overlayCurrentPrices(replayed:PortfolioInput,current:PortfolioInput):PortfolioInput{const currentValues=new Map(current.accounts.flatMap(account=>account.positions.map(position=>[`${account.accountKey}:${canonicalSymbol(position.symbol)}`,{price:position.price,quoteMode:position.quoteMode}] as const)));return portfolioInputSchema.parse({...replayed,accounts:replayed.accounts.map(account=>({...account,positions:account.positions.map(position=>({...position,...currentValues.get(`${account.accountKey}:${canonicalSymbol(position.symbol)}`)}))}))});}
 
-function portfolioInputAsSnapshot(input:PortfolioInput,id:string,createdAt:string):PortfolioSnapshot{const totals=portfolioTotals(input);const accounts=totals.accounts.map((account,index)=>{const accountId=`replay-${id}-${index}`;return {id:accountId,snapshot_id:id,asset_account_id:null,account_key:account.accountKey||String(index),account_type:"brokerage",institution:"",name:account.name,cash_value:account.cashValue,cash_currency:account.cashCurrency,positions:account.positions.map((position,positionIndex)=>({id:`replay-${id}-${index}-${positionIndex}`,snapshot_id:id,account_id:accountId,account_name:account.name,symbol:position.symbol,name:position.name,quantity:position.quantity,cost_price:position.costPrice??null,price:position.price,instrument_type:position.instrumentType,contract_multiplier:position.contractMultiplier,market_value:position.marketValue,weight:position.weight,currency:position.currency,sector:position.sector||null}))};});return {id,user_id:LOCAL_OWNER,total_value:totals.totalValue,cash_value:input.cashValue,currency:input.currency,source:"execution_replay",created_at:createdAt,totals_by_currency:totals.totalsByCurrency,accounts,positions:accounts.flatMap(account=>account.positions)};}
+function portfolioInputAsSnapshot(input:PortfolioInput,id:string,createdAt:string):PortfolioSnapshot{const totals=portfolioTotals(input);const accounts=totals.accounts.map((account,index)=>{const accountId=`replay-${id}-${index}`;return {id:accountId,snapshot_id:id,asset_account_id:null,account_key:account.accountKey||String(index),account_type:"brokerage",institution:"",name:account.name,cash_value:account.cashValue,cash_currency:account.cashCurrency,positions:account.positions.map((position,positionIndex)=>({id:`replay-${id}-${index}-${positionIndex}`,snapshot_id:id,account_id:accountId,account_name:account.name,symbol:position.symbol,name:position.name,quantity:position.quantity,cost_price:position.costPrice??null,price:position.price,quote_mode:position.quoteMode,instrument_type:position.instrumentType,contract_multiplier:position.contractMultiplier,market_value:position.marketValue,weight:position.weight,currency:position.currency,sector:position.sector||null}))};});return {id,user_id:LOCAL_OWNER,total_value:totals.totalValue,cash_value:input.cashValue,currency:input.currency,source:"execution_replay",created_at:createdAt,totals_by_currency:totals.totalsByCurrency,accounts,positions:accounts.flatMap(account=>account.positions)};}
 
 type SettlementAudit={stockConnect:boolean;broker:string;contractNote:NonNullable<ExecutionInput["contractNote"]>;calculation:{grossQuoteAmount:number;rounding:string}};
 type ExecutionSettlement={quoteCurrency:string;settlementCurrency:string;cashPrincipal:number;cashFees:number;settlementFxRate:number|null;feesCurrency:string;source:string;asOf:string|null;rateType:string|null;status:"final"|"provisional"|"estimated";audit:SettlementAudit|null};
@@ -2445,6 +2447,7 @@ function portfolioAfterExecution(snapshot: PortfolioSnapshot, decision: Decision
       quantity: position.quantity,
       costPrice: position.cost_price,
       price: position.price,
+      quoteMode:position.quote_mode,
       instrumentType:position.instrument_type,
       contractMultiplier:position.contract_multiplier,
       marketValue: position.market_value,
@@ -2488,15 +2491,17 @@ function portfolioAfterExecution(snapshot: PortfolioSnapshot, decision: Decision
     if (oldQuantity > 0 && oldCost == null) throw new PortfolioExecutionError("该持仓尚未设置成本价，请先在组合页补充成本价再记录买入");
     const quantity = oldQuantity + execution.quantity;
     const quoteFees=settlement.feesCurrency===quoteCurrency?execution.fees:0;const oldMultiplier=existing?.contractMultiplier||execution.contractMultiplier;const costPrice = ((oldCost || 0) * oldQuantity * oldMultiplier + execution.price * execution.quantity * execution.contractMultiplier + quoteFees) / (quantity * execution.contractMultiplier);
+    const valuationPrice=existing?.quoteMode==="manual"?existing.price:execution.price;
     const updated = {
       symbol: existing?.symbol || symbol,
       name: existing?.name || decision.company,
       quantity,
       costPrice,
-      price: execution.price,
+      price: valuationPrice,
+      quoteMode:existing?.quoteMode||"automatic",
       instrumentType:execution.instrumentType,
       contractMultiplier:execution.contractMultiplier,
-      marketValue: quantity * execution.price * execution.contractMultiplier,
+      marketValue: quantity * valuationPrice * execution.contractMultiplier,
       currency: executionCurrency,
       sector: existing?.sector || "",
     };
@@ -2509,7 +2514,7 @@ function portfolioAfterExecution(snapshot: PortfolioSnapshot, decision: Decision
     if(cashReceived<0)throw new PortfolioExecutionError(`费用不能超过卖出结算所得 ${settlement.cashPrincipal.toFixed(2)} ${account.cash_currency}`);
     const quantity = existing.quantity - execution.quantity;
     if (quantity <= 1e-10) target.positions.splice(positionIndex, 1);
-    else target.positions[positionIndex] = { ...existing, quantity, price: execution.price, marketValue: quantity * execution.price * execution.contractMultiplier };
+    else {const valuationPrice=existing.quoteMode==="manual"?existing.price:execution.price;target.positions[positionIndex] = { ...existing, quantity, price:valuationPrice, marketValue: quantity * valuationPrice * execution.contractMultiplier };}
     target.cashValue+=cashReceived;
   }
 
@@ -2520,7 +2525,7 @@ async function currentPortfolio(db:AppDatabase,owner:string){
   let row=await db.select().from(schema.currentPortfolioStates).where(eq(schema.currentPortfolioStates.userId,owner)).limit(1).get();
   if(!row){
     const snapshot=await latestSnapshot(db,owner);if(!snapshot)return null;
-    const input=portfolioInputSchema.parse({currency:snapshot.currency,source:["manual","csv","import"].includes(snapshot.source)?snapshot.source:"manual",accounts:snapshot.accounts.map(account=>({accountKey:account.account_key,name:account.name,cashValue:account.cash_value,cashCurrency:account.cash_currency,positions:account.positions.map(position=>({symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,instrumentType:position.instrument_type,contractMultiplier:position.contract_multiplier,currency:position.currency,sector:position.sector||""}))}))});
+    const input=portfolioInputSchema.parse({currency:snapshot.currency,source:["manual","csv","import"].includes(snapshot.source)?snapshot.source:"manual",accounts:snapshot.accounts.map(account=>({accountKey:account.account_key,name:account.name,cashValue:account.cash_value,cashCurrency:account.cash_currency,positions:account.positions.map(position=>({symbol:position.symbol,name:position.name,quantity:position.quantity,costPrice:position.cost_price??null,price:position.price,quoteMode:position.quote_mode,instrumentType:position.instrument_type,contractMultiplier:position.contract_multiplier,currency:position.currency,sector:position.sector||""}))}))});
     upsertCurrentPortfolio(db,input,owner,snapshot.created_at,snapshot.created_at,snapshot.id,snapshot.source);
     row={userId:owner,portfolioJson:JSON.stringify({input,snapshotId:snapshot.id,source:snapshot.source}),updatedAt:snapshot.created_at,quotesUpdatedAt:snapshot.created_at};
   }
@@ -2530,7 +2535,7 @@ async function currentPortfolio(db:AppDatabase,owner:string){
 
 function serializeCurrentPortfolio(input:PortfolioInput,updatedAt:string,quotesUpdatedAt:string|null,snapshotId:string,source:string){
   const totals=portfolioTotals(input);
-  const accounts=totals.accounts.map((account,index)=>{const accountId=`current-account-${account.accountKey||index}`;return {id:accountId,asset_account_id:null,account_key:account.accountKey||String(index),account_type:"brokerage",institution:account.name,name:account.name,cash_value:account.cashValue,cash_currency:account.cashCurrency,positions:account.positions.map((position,positionIndex)=>({id:`current-position-${account.accountKey||index}-${positionIndex}`,snapshot_id:"current",account_id:accountId,account_name:account.name,symbol:position.symbol,name:position.name,quantity:position.quantity,cost_price:position.costPrice??null,price:position.price,instrument_type:position.instrumentType,contract_multiplier:position.contractMultiplier,market_value:position.marketValue,weight:position.weight,currency:position.currency,sector:position.sector||null}))};});
+  const accounts=totals.accounts.map((account,index)=>{const accountId=`current-account-${account.accountKey||index}`;return {id:accountId,asset_account_id:null,account_key:account.accountKey||String(index),account_type:"brokerage",institution:account.name,name:account.name,cash_value:account.cashValue,cash_currency:account.cashCurrency,positions:account.positions.map((position,positionIndex)=>({id:`current-position-${account.accountKey||index}-${positionIndex}`,snapshot_id:"current",account_id:accountId,account_name:account.name,symbol:position.symbol,name:position.name,quantity:position.quantity,cost_price:position.costPrice??null,price:position.price,quote_mode:position.quoteMode,instrument_type:position.instrumentType,contract_multiplier:position.contractMultiplier,market_value:position.marketValue,weight:position.weight,currency:position.currency,sector:position.sector||null}))};});
   const positions=accounts.flatMap(account=>account.positions);
   return {id:snapshotId,user_id:LOCAL_OWNER,total_value:totals.totalValue,cash_value:input.cashValue,currency:input.currency,source,created_at:updatedAt,quotes_updated_at:quotesUpdatedAt,totals_by_currency:totals.totalsByCurrency,accounts,positions};
 }
@@ -2629,14 +2634,16 @@ async function updateCurrentPortfolioQuotes(db:AppDatabase,owner:string,quotes:A
   await currentPortfolio(db,owner);
   const row=await db.select().from(schema.currentPortfolioStates).where(eq(schema.currentPortfolioStates.userId,owner)).limit(1).get();if(!row)return;
   const stored=parseCurrentPortfolioJson(row.portfolioJson);if(!stored)return;
-  const prices=new Map(quotes.filter(quote=>quote.status==="available"&&Number.isFinite(Number(quote.price))).map(quote=>[canonicalSymbol(quote.symbol),Number(quote.price)]));
-  let changed=false;const accounts=stored.input.accounts.map(account=>({...account,positions:account.positions.map(position=>{const price=prices.get(canonicalSymbol(position.symbol));if(price==null||price===position.price)return position;changed=true;return {...position,price};})}));
+  const automaticSymbols=new Set(stored.input.accounts.flatMap(account=>account.positions.filter(position=>position.quoteMode!=="manual").map(position=>canonicalSymbol(position.symbol))));
+  const prices=new Map(quotes.filter(quote=>quote.status==="available"&&Number.isFinite(Number(quote.price))&&automaticSymbols.has(canonicalSymbol(quote.symbol))).map(quote=>[canonicalSymbol(quote.symbol),Number(quote.price)]));
+  if(!prices.size)return;
+  let changed=false;const accounts=stored.input.accounts.map(account=>({...account,positions:account.positions.map(position=>{if(position.quoteMode==="manual")return position;const price=prices.get(canonicalSymbol(position.symbol));if(price==null||price===position.price)return position;changed=true;return {...position,price};})}));
   const next=changed?portfolioInputSchema.parse({...stored.input,accounts}):stored.input;upsertCurrentPortfolio(db,next,owner,row.updatedAt,fetchedAt,stored.snapshotId,stored.source);
 }
 
 async function refreshAgentPortfolioQuotes(db:AppDatabase,owner:string,marketData:MarketDataProvider,now:()=>Date,maxAgeMs:number){
   const before=await currentPortfolio(db,owner);const requestedAt=now().toISOString();
-  const symbols=[...new Set((before?.positions||[]).map(position=>String(position.symbol).trim()).filter(Boolean))];
+  const symbols=[...new Set((before?.positions||[]).filter(position=>position.quote_mode!=="manual").map(position=>String(position.symbol).trim()).filter(Boolean))];
   if(!before||!symbols.length)return {portfolio:before,quoteFreshness:{status:"not_applicable",code:null,requestedAt,refreshedAt:null,maxAgeSeconds:Math.round(maxAgeMs/1000),items:[]}};
   let quotes:MarketDataQuote[];
   try{quotes=marketData.quotes?await marketData.quotes(symbols):await Promise.all(symbols.map(symbol=>marketData.quote(symbol)));}
@@ -2674,7 +2681,7 @@ function insertPortfolioSnapshot(tx: any, input: PortfolioInput, owner: string, 
   tx.insert(schema.portfolioSnapshots).values({ id, userId: owner, totalValue: totals.totalValue, cashValue: input.cashValue, currency: input.currency, source, createdAt }).run();
   const accountRows = totals.accounts.map(account => ({ account, id: crypto.randomUUID() }));
   tx.insert(schema.snapshotAccounts).values(accountRows.map(({ account, id: accountId }) => ({ id: accountId, snapshotId: id, accountKey: account.accountKey || crypto.randomUUID(), name: account.name, cashValue: account.cashValue, cashCurrency: account.cashCurrency }))).run();
-  const positionRows = accountRows.flatMap(({ account, id: accountId }) => account.positions.map(item => ({ id: crypto.randomUUID(), snapshotId: id, accountId, symbol: item.symbol, name: item.name, quantity: item.quantity, costPrice: item.costPrice ?? null, price: item.price, instrumentType:item.instrumentType,contractMultiplier:item.contractMultiplier,marketValue: item.marketValue, weight: item.weight, currency: item.currency, sector: item.sector || null })));
+  const positionRows = accountRows.flatMap(({ account, id: accountId }) => account.positions.map(item => ({ id: crypto.randomUUID(), snapshotId: id, accountId, symbol: item.symbol, name: item.name, quantity: item.quantity, costPrice: item.costPrice ?? null, price: item.price, quoteMode:item.quoteMode,instrumentType:item.instrumentType,contractMultiplier:item.contractMultiplier,marketValue: item.marketValue, weight: item.weight, currency: item.currency, sector: item.sector || null })));
   if (positionRows.length) tx.insert(schema.snapshotPositions).values(positionRows).run();
   return id;
 }

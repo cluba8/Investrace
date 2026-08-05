@@ -94,6 +94,7 @@ async function hydrateSnapshot(db: AppDatabase, snapshot: typeof schema.portfoli
       id: position.id, snapshot_id: position.snapshotId, account_id: position.accountId, account_name: account.name,
       symbol: position.symbol, name: position.name, quantity: position.quantity, price: position.price,
       cost_price: position.costPrice,
+      quote_mode:position.quoteMode,
       instrument_type:position.instrumentType,contract_multiplier:position.contractMultiplier,
       market_value: position.quantity * position.price * position.contractMultiplier, weight: position.weight, currency: position.currency, sector: position.sector,
     };

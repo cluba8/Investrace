@@ -402,6 +402,7 @@ type EditableBrokerPosition={
   quantity:string;
   costPrice:string;
   price:string;
+  quoteMode:"automatic"|"manual";
   currency:string;
   sector:string;
 };
@@ -438,6 +439,7 @@ function BrokerageAccountForm({account,broker,portfolioVersion,onSaved}:{account
         quantity:Number(item.quantity),
         costPrice:item.costPrice===""?null:Number(item.costPrice),
         price:Number(item.price),
+        quoteMode:item.quoteMode,
         currency:item.currency,
         sector:item.sector,
       })),
@@ -460,10 +462,11 @@ function BrokerageAccountForm({account,broker,portfolioVersion,onSaved}:{account
           <label>数量<input required min="0" inputMode="decimal" value={position.quantity} onChange={event=>update(index,"quantity",event.target.value)}/></label>
           <label>成本价<input min="0" inputMode="decimal" value={position.costPrice} onChange={event=>update(index,"costPrice",event.target.value)}/></label>
           <label>当前价<input required min="0" inputMode="decimal" value={position.price} onChange={event=>update(index,"price",event.target.value)}/></label>
+          <label className="brokerage-manual-price"><span>定价方式</span><span><input type="checkbox" checked={position.quoteMode==="manual"} onChange={event=>update(index,"quoteMode",event.target.checked?"manual":"automatic")}/>手动更改</span></label>
           <label>币种<select value={position.currency} onChange={event=>update(index,"currency",event.target.value)}>{currencies.map(item=><option key={item}>{item}</option>)}</select></label>
           <button type="button" className="ui-button ui-button-danger-ghost" onClick={()=>setPositions(items=>items.filter((_,itemIndex)=>itemIndex!==index))}>移除</button>
         </div>)}
-        <button type="button" className="ui-button ui-button-secondary add-position-button" onClick={()=>setPositions(items=>[...items,{symbol:"",name:"",quantity:"0",costPrice:"",price:"0",currency:cashCurrency,sector:""}])}><Plus aria-hidden="true" />添加证券</button>
+        <button type="button" className="ui-button ui-button-secondary add-position-button" onClick={()=>setPositions(items=>[...items,{symbol:"",name:"",quantity:"0",costPrice:"",price:"0",quoteMode:"automatic",currency:cashCurrency,sector:""}])}><Plus aria-hidden="true" />添加证券</button>
       </div>
       {mutation.error&&<p className="form-error" role="alert">{mutation.error.message}</p>}
       <div className="asset-sticky-actions"><span>保存会新增不可变组合快照，并检查组合版本冲突。</span><button className="ui-button ui-button-primary" disabled={mutation.isPending}><Save aria-hidden="true" />{mutation.isPending?"保存中…":"保存该账户"}</button></div>
@@ -478,6 +481,7 @@ function editablePosition(position:Position):EditableBrokerPosition{
     quantity:String(position.quantity),
     costPrice:position.cost_price==null&&position.costPrice==null?"":String(position.cost_price??position.costPrice),
     price:String(position.price),
+    quoteMode:position.quote_mode??position.quoteMode??"automatic",
     currency:position.currency,
     sector:position.sector||"",
   };

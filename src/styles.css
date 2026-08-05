@@ -208,7 +208,7 @@ input:focus,textarea:focus,select:focus { border-color:#47705d; box-shadow:0 0 0
 .brokerage-account-form label,.brokerage-position-edit label { display:grid; gap:7px; color:var(--muted); font-size:12px; }
 .brokerage-account-form input,.brokerage-account-form select { width:100%; min-height:42px; border:1px solid var(--line); border-radius:4px; background:var(--paper); padding:0 12px; color:var(--ink); }
 .brokerage-position-list { display:grid; gap:10px; }
-.brokerage-position-edit { display:grid; grid-template-columns:1.15fr 1.4fr .7fr .7fr .7fr .65fr auto; align-items:end; gap:9px; padding:14px; border:1px solid var(--line); border-radius:4px; background:#f7f7f2; }
+.brokerage-position-edit { display:grid; grid-template-columns:1.05fr 1.25fr .65fr .65fr .65fr .7fr .6fr auto; align-items:end; gap:9px; padding:14px; border:1px solid var(--line); border-radius:4px; background:#f7f7f2; }
 .danger-text { background:transparent!important; color:#a34848!important; padding:10px 4px!important; box-shadow:none!important; }
 .add-position-button { justify-self:start; }
 .asset-import-form { display:grid; gap:14px; }

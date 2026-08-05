@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const instrumentTypeSchema = z.enum(["equity", "option", "fund", "bond", "cash", "crypto", "other"]);
 export const contractMultiplierSchema = z.coerce.number().int().positive().max(1_000_000_000);
+export const quoteModeSchema = z.enum(["automatic", "manual"]);
 
 export const positionSchema = z.object({
   symbol: z.string().trim().min(1),
@@ -9,6 +10,7 @@ export const positionSchema = z.object({
   quantity: z.coerce.number().min(0),
   costPrice: z.coerce.number().min(0).nullable().optional(),
   price: z.coerce.number().min(0),
+  quoteMode: quoteModeSchema.default("automatic"),
   instrumentType: instrumentTypeSchema.default("equity"),
   contractMultiplier: contractMultiplierSchema.optional(),
   currency: z.string().trim().min(1).default("CNY"),

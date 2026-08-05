@@ -6,14 +6,14 @@ function completeDecision(action:DecisionInput["action"]):DecisionInput{return {
 
 describe("portfolioTotals", () => {
   it("derives weights from market values and cash", () => {
-    const position = { symbol: "A", name: "A", quantity: 1, price: 100, instrumentType:"equity" as const,contractMultiplier:1,marketValue: 100, currency: "CNY", sector: "" };
+    const position = { symbol: "A", name: "A", quantity: 1, price: 100, quoteMode:"automatic" as const,instrumentType:"equity" as const,contractMultiplier:1,marketValue: 100, currency: "CNY", sector: "" };
     const result = portfolioTotals({ cashValue: 100, currency: "CNY", source: "manual", positions: [position], accounts: [{ accountKey: "test", name: "测试券商", cashValue: 100, cashCurrency: "CNY", positions: [position] }] });
     expect(result.totalValue).toBe(200);
     expect(result.positions[0].weight).toBe(50);
   });
 
   it("derives market value from quantity and price instead of trusting stale client data", () => {
-    const position = { symbol: "EXAMPLE", name: "示例公司", quantity: 3, price: 118.5, instrumentType:"equity" as const,contractMultiplier:1,marketValue: 0, currency: "USD", sector: "" };
+    const position = { symbol: "EXAMPLE", name: "示例公司", quantity: 3, price: 118.5, quoteMode:"automatic" as const,instrumentType:"equity" as const,contractMultiplier:1,marketValue: 0, currency: "USD", sector: "" };
     const result = portfolioTotals({ cashValue: 0, currency: "USD", source: "manual", positions: [position], accounts: [{ accountKey: "broker-us", name: "示例券商", cashValue: 0, cashCurrency: "USD", positions: [position] }] });
     expect(result.positions[0].marketValue).toBe(355.5);
     expect(result.totalValue).toBe(355.5);
@@ -21,7 +21,7 @@ describe("portfolioTotals", () => {
   });
 
   it("values option quantity as contracts multiplied by the contract multiplier",()=>{
-    const position={symbol:"OPT",name:"示例期权",quantity:1,price:0.0675,instrumentType:"option" as const,contractMultiplier:10000,marketValue:0,currency:"CNY",sector:""};
+    const position={symbol:"OPT",name:"示例期权",quantity:1,price:0.0675,quoteMode:"automatic" as const,instrumentType:"option" as const,contractMultiplier:10000,marketValue:0,currency:"CNY",sector:""};
     const result=portfolioTotals({cashValue:0,currency:"CNY",source:"manual",positions:[position],accounts:[{accountKey:"broker",name:"券商",cashValue:0,cashCurrency:"CNY",positions:[position]}]});
     expect(result.positions[0].marketValue).toBe(675);
     expect(result.totalValue).toBe(675);

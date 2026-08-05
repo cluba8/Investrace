@@ -134,6 +134,37 @@ describe("Investrace API", () => {
     });
   });
 
+  it("skips manual-price holdings during automatic quote refreshes",async()=>{
+    const requested:string[]=[];
+    const marketData={...createDisabledMarketDataProvider(),quote:async(symbol:string)=>{requested.push(symbol);return {symbol,status:"available" as const,price:99,priceMode:"realtime" as const,source:"fixture",asOf:"2026-08-05T04:00:00.000Z",ingestedAt:"2026-08-05T04:00:00.000Z"};}};
+    const app=await buildApp({databasePath:":memory:",agentApiToken:"test-agent-token",marketDataProvider:marketData,agentQuoteNow:()=>new Date("2026-08-05T04:01:00.000Z")});apps.push(app);
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:0,cashCurrency:"USD",positions:[{symbol:"PRIVATE",name:"Private asset",quantity:2,price:10,quoteMode:"manual",currency:"USD"},{symbol:"PUBLIC",name:"Public asset",quantity:1,price:20,quoteMode:"automatic",currency:"USD"}]}]}});
+
+    const context=(await app.inject({method:"GET",url:"/api/agent/v1/context",headers:agentHeaders})).json();
+    expect(requested).toEqual(["PUBLIC"]);
+    expect(context.quoteFreshness).toMatchObject({status:"fresh",items:[{symbol:"PUBLIC",status:"fresh"}]});
+    expect(context.portfolio.positions).toEqual(expect.arrayContaining([
+      expect.objectContaining({symbol:"PRIVATE",price:10,quote_mode:"manual"}),
+      expect.objectContaining({symbol:"PUBLIC",price:99,quote_mode:"automatic"}),
+    ]));
+
+    await app.inject({method:"GET",url:"/api/market/quotes?symbols=PRIVATE"});
+    const portfolio=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().portfolio;
+    expect(portfolio.positions.find((position:{symbol:string})=>position.symbol==="PRIVATE")).toMatchObject({price:10,quote_mode:"manual"});
+    expect(portfolio.quotes_updated_at).toBe("2026-08-05T04:01:00.000Z");
+  });
+
+  it("marks quote freshness not applicable when every holding uses manual prices",async()=>{
+    let requests=0;
+    const marketData={...createDisabledMarketDataProvider(),quote:async(symbol:string)=>{requests++;return {symbol,status:"available" as const,price:99,priceMode:"realtime" as const};}};
+    const app=await buildApp({databasePath:":memory:",agentApiToken:"test-agent-token",marketDataProvider:marketData});apps.push(app);
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:0,cashCurrency:"USD",positions:[{symbol:"PRIVATE",name:"Private asset",quantity:2,price:10,quoteMode:"manual",currency:"USD"}]}]}});
+    const context=(await app.inject({method:"GET",url:"/api/agent/v1/context",headers:agentHeaders})).json();
+    expect(requests).toBe(0);
+    expect(context.quoteFreshness).toMatchObject({status:"not_applicable",items:[]});
+    expect(context.portfolio.positions[0]).toMatchObject({price:10,quote_mode:"manual"});
+  });
+
   it.each([
     {name:"unavailable",quote:{symbol:"2400.HK",status:"error" as const,priceMode:"unavailable" as const,error:"provider offline"},expectedStatus:"unavailable",expectedError:"provider offline"},
     {name:"stale",quote:{symbol:"2400.HK",status:"available" as const,price:44.8,priceMode:"cached" as const,source:"longport",asOf:"2026-07-27T05:00:00.000Z",ingestedAt:"2026-07-27T05:00:00.000Z"},expectedStatus:"stale",expectedError:"超过 300 秒"},
@@ -954,6 +985,17 @@ describe("Investrace API", () => {
     expect(oversold.statusCode).toBe(409);
   });
 
+  it("preserves a manual valuation price when a trade changes the holding",async()=>{
+    const app=await testApp();
+    await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"broker",name:"Broker",cashValue:1000,cashCurrency:"USD",positions:[{symbol:"EXAMPLE",name:"Example Corp",quantity:2,costPrice:10,price:50,quoteMode:"manual",currency:"USD"}]}]}});
+    const created=await app.inject({method:"POST",url:"/api/decisions",payload:{...completeDecision,company:"Example Corp",symbol:"EXAMPLE"}});
+    await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/finalize`});
+    const execution=await app.inject({method:"POST",url:`/api/decisions/${created.json().id}/executions`,payload:{accountKey:"broker",side:"buy",executedAt:"2026-08-05T10:00",price:20,quantity:1,fees:0,note:"add"}});
+    expect(execution.statusCode).toBe(201);
+    const position=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().portfolio.positions[0];
+    expect(position).toMatchObject({symbol:"EXAMPLE",quantity:3,price:50,market_value:150,quote_mode:"manual"});
+  });
+
   it("rejects executions that cannot safely update account cash",async()=>{
     const insufficient=await testApp();
     await insufficient.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"USD",source:"manual",accounts:[{accountKey:"usd",name:"美元账户",cashValue:10,cashCurrency:"USD",positions:[]}]}});
@@ -1344,10 +1386,10 @@ describe("Investrace API", () => {
     expect(created.statusCode).toBe(201);
     let portfolio=(await app.inject({method:"GET",url:"/api/bootstrap"})).json().portfolio;
     expect(portfolio.accounts).toEqual(expect.arrayContaining([expect.objectContaining({account_key:"existing",cash_value:100}),expect.objectContaining({account_key:"new-broker",cash_value:0})]));
-    const updated=await app.inject({method:"PUT",url:`/api/portfolio/accounts/${created.json().id}`,payload:{expectedPortfolioVersion:portfolio.id,name:"新券商",cashValue:300,cashCurrency:"CNY",positions:[{symbol:"510300.SH",name:"沪深300ETF",quantity:10,price:4,currency:"CNY"}]}});
+    const updated=await app.inject({method:"PUT",url:`/api/portfolio/accounts/${created.json().id}`,payload:{expectedPortfolioVersion:portfolio.id,name:"新券商",cashValue:300,cashCurrency:"CNY",positions:[{symbol:"510300.SH",name:"沪深300ETF",quantity:10,price:4,quoteMode:"manual",currency:"CNY"}]}});
     expect(updated.statusCode).toBe(200);
     portfolio=updated.json();
-    expect(portfolio.accounts.find((item:{account_key:string})=>item.account_key==="new-broker")).toMatchObject({cash_value:300,positions:[{symbol:"510300.SH",market_value:40}]});
+    expect(portfolio.accounts.find((item:{account_key:string})=>item.account_key==="new-broker")).toMatchObject({cash_value:300,positions:[{symbol:"510300.SH",market_value:40,quote_mode:"manual"}]});
     expect(portfolio.accounts.find((item:{account_key:string})=>item.account_key==="existing")).toMatchObject({cash_value:100});
     const conflict=await app.inject({method:"PUT",url:`/api/portfolio/accounts/${created.json().id}`,payload:{expectedPortfolioVersion:"stale-version",name:"新券商",cashValue:0,cashCurrency:"CNY",positions:[]}});
     expect(conflict.statusCode).toBe(409);

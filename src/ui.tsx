@@ -1170,6 +1170,7 @@ export function PortfolioPage() {
           quantity: p.quantity,
           costPrice: p.cost_price ?? p.costPrice ?? "",
           price: p.price,
+          quoteMode: p.quote_mode ?? p.quoteMode ?? "automatic",
           currency: p.currency,
           sector: p.sector || "",
         })),
@@ -1196,13 +1197,18 @@ export function PortfolioPage() {
     remove: removeAccount,
   } = useFieldArray({ control, name: "accounts" });
   const values = watch();
+  const portfolioPositions = (values.accounts || []).flatMap(
+    (account) => account.positions || [],
+  );
+  const manualPriceCount = portfolioPositions.filter(
+    (position) => position.quoteMode === "manual",
+  ).length;
   const symbols = [
     ...new Set(
-      (values.accounts || []).flatMap((account) =>
-        (account.positions || [])
-          .map((position) => position.symbol.trim())
-          .filter(Boolean),
-      ),
+      portfolioPositions
+        .filter((position) => position.quoteMode !== "manual")
+        .map((position) => position.symbol.trim())
+        .filter(Boolean),
     ),
   ].sort();
   const capabilities = useQuery({
@@ -1265,21 +1271,25 @@ export function PortfolioPage() {
     };
   }, [quoteMap]);
   const quoteSummary =
-    capabilities.data && !capabilities.data.capabilities.quotes
+    !symbols.length && manualPriceCount
+      ? `手动价格 ${manualPriceCount} 项 · 不自动刷新`
+      : capabilities.data && !capabilities.data.capabilities.quotes
       ? "自动行情未启用 · 使用手工现价"
       : quoteStatus.quotes.length
         ? `成功 ${quoteStatus.successful.length} 项 · 失败 ${quoteStatus.failed.length} 项`
         : "等待数据提供方";
   const marketUnavailable = Boolean(
-    capabilities.error ||
-    quoteQuery.error ||
-    capabilities.data?.available === false ||
-    capabilities.data?.capabilities.quotes === false ||
-    quoteQuery.data?.quotes.some((quote) => quote.status !== "available"),
+    symbols.length > 0 &&
+      (capabilities.error ||
+        quoteQuery.error ||
+        capabilities.data?.available === false ||
+        capabilities.data?.capabilities.quotes === false ||
+        quoteQuery.data?.quotes.some((quote) => quote.status !== "available")),
   );
   useEffect(() => {
     (values.accounts || []).forEach((account, accountIndex) =>
       (account.positions || []).forEach((position, positionIndex) => {
+        if (position.quoteMode === "manual") return;
         const quote = quoteMap[position.symbol.trim().toUpperCase()];
         const latest =
           quote?.status === "available"
@@ -1350,6 +1360,7 @@ export function PortfolioPage() {
         quantity: Number(item.quantity || 0),
         costPrice: item.costPrice ?? "",
         price: Number(item.price || 0),
+        quoteMode: "automatic" as const,
         currency:
           item.currency || inferCurrency(item.symbol, account.cashCurrency),
         sector: "",
@@ -1587,7 +1598,9 @@ export function PortfolioPage() {
       >
         <i />
         <span>
-          {capabilities.data && !capabilities.data.capabilities.quotes
+          {!symbols.length && manualPriceCount
+            ? quoteSummary
+            : capabilities.data && !capabilities.data.capabilities.quotes
             ? "自动行情未启用"
             : quoteQuery.data
               ? `行情 ${quoteSummary}${quoteQuery.isFetching ? " · 刷新中" : ""}`
@@ -1752,7 +1765,10 @@ function DividendPanel({
     if (investedValueCny == null) break;
     const quote = quotes[canonicalClientSymbol(position.symbol)];
     const price =
-      quote?.status === "available" && quote.price != null
+      position.quote_mode !== "manual" &&
+      position.quoteMode !== "manual" &&
+      quote?.status === "available" &&
+      quote.price != null
         ? quote.price
         : position.price;
     const converted = convertCurrencyAmount(
@@ -2586,6 +2602,7 @@ function BrokerAccountEditor({
       quantity: 0,
       costPrice: "",
       price: 0,
+      quoteMode: "automatic",
       currency: values?.cashCurrency || "CNY",
       sector: "",
     });
@@ -3362,6 +3379,7 @@ function HoldingEditModal({
     quantity: number;
     costPrice: number | null;
     price: number;
+    quoteMode: "automatic" | "manual";
   }) => void;
 }) {
   const [draft, setDraft] = useState({
@@ -3372,6 +3390,10 @@ function HoldingEditModal({
     quantity: String(position?.quantity ?? ""),
     costPrice: position?.costPrice == null ? "" : String(position.costPrice),
     price: String(position?.price ?? ""),
+    quoteMode:
+      position?.quoteMode === "manual" || position?.quote_mode === "manual"
+        ? ("manual" as const)
+        : ("automatic" as const),
   });
   const valuation = positionValuation(
     {
@@ -3380,6 +3402,7 @@ function HoldingEditModal({
       quantity: Number(draft.quantity || 0),
       costPrice: optionalNumberFromInput(draft.costPrice),
       price: Number(draft.price || 0),
+      quoteMode: draft.quoteMode,
     },
     quotes,
   );
@@ -3395,6 +3418,7 @@ function HoldingEditModal({
       price: valuation.automatic
         ? valuation.latest
         : numberFromInput(draft.price),
+      quoteMode: draft.quoteMode,
     });
   };
   return (
@@ -3416,6 +3440,28 @@ function HoldingEditModal({
         </button>
         <p className="eyebrow">{isNew ? "NEW HOLDING" : "EDIT HOLDING"}</p>
         <h2>{isNew ? "添加持仓" : "编辑持仓"}</h2>
+        <label className="holding-quote-mode switch-row">
+          <input
+            type="checkbox"
+            checked={draft.quoteMode === "manual"}
+            onChange={(event) =>
+              setDraft((current) => ({
+                ...current,
+                quoteMode: event.target.checked ? "manual" : "automatic",
+                price:
+                  event.target.checked && valuation.latest > 0
+                    ? String(valuation.latest)
+                    : current.price,
+              }))
+            }
+          />
+          <span>
+            <b>手动更改价格</b>
+            <small>
+              开启后不再自动获取该标的行情，价格只会在这里手工保存时变化。
+            </small>
+          </span>
+        </label>
         <SecuritySearch
           position={draft}
           onChoose={(item) =>
@@ -3480,7 +3526,13 @@ function HoldingEditModal({
               <span>{quoteNote(valuation.quote)}</span>
             </div>
           ) : (
-            <Field label="最新价（行情获取失败，可手工填写）">
+            <Field
+              label={
+                draft.quoteMode === "manual"
+                  ? "手动价格"
+                  : "最新价（行情获取失败，可暂时填写）"
+              }
+            >
               <NumericInput
                 value={draft.price}
                 onChange={(event) =>
@@ -3693,7 +3745,10 @@ function positionValuation(
         .toUpperCase()
     ];
   const automatic =
-    quote?.status === "available" && Number.isFinite(Number(quote.price));
+    position?.quoteMode !== "manual" &&
+    position?.quote_mode !== "manual" &&
+    quote?.status === "available" &&
+    Number.isFinite(Number(quote.price));
   const latest = automatic
     ? Number(quote?.price)
     : Number(position?.price || 0);
@@ -3720,6 +3775,11 @@ function portfolioDailyPerformance(
   let amount = 0;
   for (const account of accounts) {
     for (const position of account.positions || []) {
+      if (
+        position?.quoteMode === "manual" ||
+        position?.quote_mode === "manual"
+      )
+        continue;
       const quote =
         quotes[
           String(position.symbol || "")

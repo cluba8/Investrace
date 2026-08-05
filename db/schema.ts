@@ -140,6 +140,7 @@ export const snapshotPositions = sqliteTable("snapshot_positions", {
   quantity: real("quantity").notNull(),
   costPrice: real("cost_price"),
   price: real("price").notNull(),
+  quoteMode: text("quote_mode").notNull().default("automatic"),
   instrumentType: text("instrument_type").notNull().default("equity"),
   contractMultiplier: integer("contract_multiplier").notNull().default(1),
   marketValue: real("market_value").notNull(),

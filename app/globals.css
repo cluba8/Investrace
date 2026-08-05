@@ -150,6 +150,8 @@
 .brokerage-account-form label,.brokerage-position-edit label,.asset-modal-form label,.asset-import-form>label { gap:6px; color:#60646a; font-size:10px; font-weight:600; }
 .brokerage-account-form input,.brokerage-account-form select { min-height:38px; border-color:#dfe1e4; border-radius:7px; background:#fff; }
 .brokerage-position-edit { border-color:#e3e5e8; border-radius:8px; background:#fff; }
+.brokerage-manual-price>span:last-child { min-height:38px; display:flex; align-items:center; gap:6px; color:#4e5359; white-space:nowrap; }
+.brokerage-manual-price input { width:16px; height:16px; margin:0; accent-color:#202226; }
 .asset-sticky-actions { position:sticky; bottom:10px; z-index:10; margin:4px -4px -4px; padding:12px; display:flex; align-items:center; justify-content:space-between; gap:18px; border:1px solid #dfe1e4; border-radius:9px; background:rgba(255,255,255,.94); box-shadow:0 8px 28px rgba(22,25,28,.1); backdrop-filter:blur(8px); }
 .asset-sticky-actions>span { color:#8b8f95; font-size:9px; }
 

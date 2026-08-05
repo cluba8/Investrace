@@ -96,10 +96,12 @@ paths:
       operationId: getInvestmentJournalContext
       summary: Refresh portfolio quotes, then read the current portfolio and decision context
       description: >
-        Attempts to refresh every current position before returning. quoteFreshness is fresh only
-        when every position has a successful, non-expired refresh. Partial or unavailable results
-        retain saved prices solely as explicitly flagged fallback values; the deterministic client
-        exits non-zero for those statuses.
+        Attempts to refresh every current position whose quoteMode is automatic before returning.
+        Positions whose quoteMode is manual are excluded and retain their user-saved price.
+        quoteFreshness is fresh only when every automatic position has a successful, non-expired
+        refresh; it is not_applicable when there are no automatic positions. Partial or unavailable
+        results retain saved prices solely as explicitly flagged fallback values; the deterministic
+        client exits non-zero for those statuses.
       parameters:
         - $ref: "#/components/parameters/AgentClientId"
       responses:

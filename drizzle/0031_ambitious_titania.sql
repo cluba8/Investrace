@@ -1,0 +1,1 @@
+ALTER TABLE `snapshot_positions` ADD `quote_mode` text DEFAULT 'automatic' NOT NULL;
