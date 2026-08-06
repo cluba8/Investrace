@@ -557,6 +557,7 @@ a { color:inherit; text-decoration:none; }
 .picker-results .quote-source { color:#777d84; font-size:9px; }
 .holding-edit-modal { max-width:610px; }
 .holding-security-search { margin:16px 0 20px; display:grid; gap:9px; }
+.brokerage-security-fields { margin-bottom:2px; }
 .selected-security { padding:10px 12px; display:flex; align-items:center; justify-content:space-between; gap:12px; border:1px solid #e1e4e8; border-radius:8px; background:#f8f9fa; }
 .selected-security>span { min-width:0; display:grid; gap:2px; }
 .selected-security strong { overflow:hidden; font-size:13px; text-overflow:ellipsis; white-space:nowrap; }
@@ -570,6 +571,24 @@ a { color:inherit; text-decoration:none; }
 .holding-edit-preview { margin-top:2px; padding:11px 0; display:flex; justify-content:space-between; border-top:1px solid #eceef0; color:#777c83; font-size:10px; }
 .holding-edit-preview b { color:#25282c; font-size:13px; }
 .holding-edit-actions .danger { margin-right:auto; }
+.brokerage-workspace-shell { position:relative; }
+.brokerage-account-workspace { overflow:hidden; }
+.brokerage-workspace-header { display:flex; align-items:center; justify-content:space-between; gap:20px; }
+.brokerage-workspace-identity { min-width:0; display:grid; gap:4px; }
+.brokerage-workspace-identity h3 { margin:0; overflow:hidden; color:#22252a; font-size:17px; font-weight:650; text-overflow:ellipsis; white-space:nowrap; }
+.brokerage-workspace-identity small { color:#858a91; font-size:10px; }
+.brokerage-workspace-actions { flex:none; display:flex; align-items:center; gap:8px; }
+.brokerage-workspace-actions .ui-button { min-height:36px; }
+.brokerage-workspace-empty { min-height:116px; padding:24px; display:grid; place-content:center; gap:5px; border-bottom:1px solid #eceef0; color:#777c83; text-align:center; }
+.brokerage-workspace-empty b { color:#35393e; font-size:13px; }
+.brokerage-workspace-empty span { font-size:10px; }
+.brokerage-workspace-status { min-height:30px; padding:8px 14px; display:flex; align-items:center; justify-content:flex-end; background:#fbfbfc; color:#747980; font-size:10px; }
+.brokerage-workspace-status:empty { display:none; }
+.brokerage-workspace-status .success { color:#397257; }
+.brokerage-workspace-status .error { color:#a84232; }
+.brokerage-remove-account { margin:8px 0 0 auto; display:block; }
+.brokerage-account-workspace .holding-pnl.positive b { color:#2f7756; }
+.brokerage-account-workspace .holding-pnl.negative b { color:#b24e42; }
 .field { gap:6px; margin-bottom:18px; }
 .field>span { color:#555a60; font-size:11px; font-weight:600; }
 input,textarea,select { padding:10px 11px; border:1px solid #dfe1e4; border-radius:7px; background:#fff; color:#1f2226; font-size:13px; }
@@ -836,6 +855,7 @@ input:focus,textarea:focus,select:focus { border-color:#7b87d7; box-shadow:0 0 0
   .stepper { position:static; overflow-x:auto; }
   .stepper ol { display:flex; min-width:600px; }
   .holding-list-head { display:none; }
+  .brokerage-workspace-header { align-items:flex-start; }
   .holding-item { min-height:58px; grid-template-columns:minmax(88px,1.45fr) minmax(34px,.52fr) minmax(42px,.63fr) minmax(42px,.63fr) minmax(64px,1fr); gap:4px; padding:8px 7px; }
   .holding-asset { grid-column:1; grid-row:1; padding:0; display:block; }
   .holding-asset .asset-meta { display:none; }
@@ -908,6 +928,9 @@ input:focus,textarea:focus,select:focus { border-color:#7b87d7; box-shadow:0 0 0
   .portfolio-sheet>.sheet-head .sheet-tools { width:100%; align-items:stretch; }
   .portfolio-sheet>.sheet-head .sheet-tools button { width:100%; }
   .broker-card-head { align-items:flex-start; flex-direction:column; }
+  .brokerage-workspace-header { flex-direction:column; }
+  .brokerage-workspace-actions { width:100%; }
+  .brokerage-workspace-actions .ui-button { flex:1; }
   .broker-tools { width:100%; flex-wrap:wrap; }
   .broker-tools>span { width:100%; max-width:none; text-align:left; }
   .broker-display-currency { flex:1; justify-content:space-between; }

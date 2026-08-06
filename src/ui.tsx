@@ -46,6 +46,11 @@ import {
 import { PortfolioValueHistoryChart } from "./components/portfolio-value-history-chart";
 import { calculatePortfolioDailyPerformance } from "./lib/portfolio-daily-performance";
 import { NumericInput } from "./components/numeric-input";
+import {
+  BrokerageAccountWorkspace,
+  brokerageAccountPayload,
+  type BrokerageAccountDraft,
+} from "./components/brokerage-account-workspace";
 import { NotificationCenter } from "./notifications-ui";
 import {
   decisionFieldProfiles,
@@ -85,21 +90,6 @@ const relationTypesByAction: Record<
   hold: ["continuation", "stronger", "weaker", "valuation"],
 };
 const FX_CLIENT_STALE_TIME = 7 * 24 * 60 * 60 * 1000;
-const sectorOptions = [
-  "信息技术",
-  "通信服务",
-  "可选消费",
-  "日常消费",
-  "金融",
-  "医疗健康",
-  "工业",
-  "能源",
-  "原材料",
-  "公用事业",
-  "房地产",
-  "指数/综合型基金",
-];
-
 type CompatLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & {
   to?: string;
   href?: string;
@@ -1153,6 +1143,7 @@ export function PortfolioPage() {
         ? data.portfolio.accounts
         : [
             {
+              asset_account_id: null,
               account_key: "legacy",
               name: "原有账户",
               cash_value: data?.portfolio?.cash_value || 0,
@@ -1161,6 +1152,7 @@ export function PortfolioPage() {
             },
           ]
       ).map((account) => ({
+        assetAccountId: account.asset_account_id || null,
         accountKey: account.account_key,
         name: account.name,
         cashValue: account.cash_value,
@@ -1233,6 +1225,10 @@ export function PortfolioPage() {
   const historyQuery = useQuery({
     queryKey: ["portfolio-history"],
     queryFn: api.portfolioHistory,
+  });
+  const assetAccountsQuery = useQuery({
+    queryKey: ["asset-accounts"],
+    queryFn: api.assetAccounts,
   });
   const exposureQuery = useQuery({
     queryKey: ["exposure-profiles"],
@@ -1331,8 +1327,34 @@ export function PortfolioPage() {
       setSaveMessage("新组合快照已保存");
     },
   });
-  const saveCurrentPortfolio = () => {
-    queueMicrotask(() => mutation.mutate(getValues()));
+  const commitBrokerageAccount = async (
+    accountIndex: number,
+    account: BrokerageAccountDraft,
+  ) => {
+    if (account.assetAccountId && snapshotId) {
+      await api.updateBrokerageAccount(account.assetAccountId, {
+        expectedPortfolioVersion: snapshotId,
+        ...brokerageAccountPayload(account),
+      });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["bootstrap"] }),
+        client.invalidateQueries({ queryKey: ["portfolio-history"] }),
+        client.invalidateQueries({ queryKey: ["asset-accounts"] }),
+        client.invalidateQueries({ queryKey: ["total-assets"] }),
+      ]);
+      return;
+    }
+    const body = getValues();
+    body.accounts[accountIndex] = {
+      ...body.accounts[accountIndex],
+      ...brokerageAccountPayload(account),
+      assetAccountId: account.assetAccountId,
+      positions: account.positions.map(({ id: _id, ...position }) => ({
+        ...position,
+        costPrice: position.costPrice ?? "",
+      })),
+    };
+    await mutation.mutateAsync(body);
   };
   const imageImport = useMutation({
     mutationFn: api.importPortfolioImage,
@@ -1527,6 +1549,7 @@ export function PortfolioPage() {
                     type="button"
                     onClick={() =>
                       appendAccount({
+                        assetAccountId: null,
                         accountKey: clientId(),
                         name: "",
                         cashValue: 0,
@@ -1560,17 +1583,21 @@ export function PortfolioPage() {
           >
             {accountFields.map((field, index) => (
               <BrokerAccountEditor
-                key={field.id}
+                key={`${field.id}-${snapshotId || "draft"}`}
                 mode={viewMode}
-                accountIndex={index}
-                control={control}
-                register={register}
-                setValue={setValue}
+                assetAccountId={
+                  assetAccountsQuery.data?.items.find(
+                    (account) =>
+                      account.accountKey === values.accounts?.[index]?.accountKey,
+                  )?.id ||
+                  data?.portfolio?.accounts?.[index]?.asset_account_id ||
+                  null
+                }
                 values={values.accounts?.[index]}
                 quotes={quoteMap}
                 fx={fxQuery.data}
                 fxError={Boolean(fxQuery.error)}
-                onSaveHolding={saveCurrentPortfolio}
+                onCommit={(account) => commitBrokerageAccount(index, account)}
                 removeAccount={() => removeAccount(index)}
                 canRemove={accountFields.length > 1}
               />
@@ -2567,39 +2594,25 @@ function PortfolioImagePreview({
 
 function BrokerAccountEditor({
   mode,
-  accountIndex,
-  control,
-  register,
-  setValue,
+  assetAccountId,
   values,
   quotes,
   fx,
   fxError,
-  onSaveHolding,
+  onCommit,
   removeAccount,
   canRemove,
 }: {
   mode: "chart" | "list";
-  accountIndex: number;
-  control: any;
-  register: any;
-  setValue: any;
+  assetAccountId: string | null;
   values: any;
   quotes: Record<string, MarketQuote>;
   fx?: MarketFx;
   fxError: boolean;
-  onSaveHolding: () => void;
+  onCommit: (account: BrokerageAccountDraft) => Promise<void>;
   removeAccount: () => void;
   canRemove: boolean;
 }) {
-  const { fields, append, remove } = useFieldArray({
-    control,
-    name: `accounts.${accountIndex}.positions`,
-  });
-  const [requestedEditor, setRequestedEditor] = useState<{
-    index: number;
-    token: number;
-  } | null>(null);
   const initialCurrency = isCurrencyCode(values?.cashCurrency)
     ? values.cashCurrency
     : "CNY";
@@ -2611,154 +2624,82 @@ function BrokerAccountEditor({
     displayCurrency,
     fx?.ratesPerUsd,
   );
-  const addHolding = () => {
-    const index = fields.length;
-    append({
-      symbol: "",
-      name: "",
-      quantity: 0,
-      costPrice: "",
-      price: 0,
-      quoteMode: "automatic",
-      currency: values?.cashCurrency || "CNY",
-      sector: "",
-    });
-    setRequestedEditor({ index, token: Date.now() });
-  };
+  const workspaceAccount = brokerageDraftFromForm(values, assetAccountId);
+  if (mode === "list")
+    return (
+      <div className="brokerage-workspace-shell">
+        <BrokerageAccountWorkspace
+          account={workspaceAccount}
+          quotes={quotes}
+          onCommit={onCommit}
+        />
+        {canRemove ? (
+          <button
+            className="button-ghost danger brokerage-remove-account"
+            type="button"
+            onClick={removeAccount}
+          >
+            删除券商账户
+          </button>
+        ) : null}
+      </div>
+    );
   return (
-    <section
-      className={`broker-card ${mode === "chart" ? "broker-card-compact" : ""}`}
-    >
+    <section className="broker-card broker-card-compact">
       <div className="broker-card-header">
         <div className="broker-card-head">
-          <BrokerNameEditor
-            accountIndex={accountIndex}
-            name={values?.name}
-            register={register}
-            editable={mode === "list"}
-          />
+          <div className="broker-name">
+            <div className="broker-title broker-title-static">
+              {values?.name || "未命名券商"}
+            </div>
+          </div>
           <div className="broker-tools">
             <span>
               {allocation.missingRate
                 ? "等待汇率"
                 : money(allocation.total, displayCurrency)}
             </span>
-            {mode === "list" ? (
-              <label className="broker-display-currency">
-                <select
-                  aria-label={`${values?.name || "券商"}展示币种`}
-                  value={displayCurrency}
-                  onChange={(event) =>
-                    setDisplayCurrency(event.target.value as CurrencyCode)
-                  }
-                >
-                  <option>CNY</option>
-                  <option>HKD</option>
-                  <option>USD</option>
-                </select>
-              </label>
-            ) : (
-              <b className="broker-currency-static">{displayCurrency}</b>
-            )}
-            {mode === "list" && (
-              <>
-                <button
-                  className="button-small button-outline"
-                  type="button"
-                  onClick={addHolding}
-                >
-                  ＋ 添加持仓
-                </button>
-                {canRemove && (
-                  <button
-                    className="button-ghost danger"
-                    type="button"
-                    onClick={removeAccount}
-                  >
-                    删除券商
-                  </button>
-                )}
-              </>
-            )}
+            <b className="broker-currency-static">{displayCurrency}</b>
           </div>
         </div>
       </div>
       <div className="broker-card-content">
-        {mode === "chart" ? (
-          <BrokerAllocationChart
-            allocation={allocation}
-            currency={displayCurrency}
-            fx={fx}
-            fxError={fxError}
-          />
-        ) : (
-          <HoldingsEditor
-            accountIndex={accountIndex}
-            fields={fields}
-            values={values}
-            quotes={quotes}
-            setValue={setValue}
-            remove={remove}
-            onSaveHolding={onSaveHolding}
-            requestedEditor={requestedEditor}
-            clearRequestedEditor={() => setRequestedEditor(null)}
-          />
-        )}
+        <BrokerAllocationChart
+          allocation={allocation}
+          currency={displayCurrency}
+          fx={fx}
+          fxError={fxError}
+        />
       </div>
     </section>
   );
 }
 
-function BrokerNameEditor({
-  accountIndex,
-  name,
-  register,
-  editable,
-}: {
-  accountIndex: number;
-  name: string;
-  register: any;
-  editable: boolean;
-}) {
-  const [editing, setEditing] = useState(false);
-  useEffect(() => {
-    if (!editable) setEditing(false);
-  }, [editable]);
-  return (
-    <div className="broker-name">
-      {editing && editable ? (
-        <input
-          autoFocus
-          aria-label="券商名称"
-          placeholder="券商名称"
-          {...register(`accounts.${accountIndex}.name`)}
-          onBlur={() => setEditing(false)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              event.currentTarget.blur();
-            }
-          }}
-        />
-      ) : editable ? (
-        <button
-          type="button"
-          className="broker-title"
-          onClick={() => setEditing(true)}
-        >
-          {name || "未命名券商"}
-        </button>
-      ) : (
-        <div className="broker-title broker-title-static">
-          {name || "未命名券商"}
-        </div>
-      )}
-      <input
-        type="hidden"
-        {...register(`accounts.${accountIndex}.accountKey`)}
-      />
-    </div>
-  );
+function brokerageDraftFromForm(
+  values: any,
+  assetAccountId: string | null,
+): BrokerageAccountDraft {
+  return {
+    assetAccountId: assetAccountId || values?.assetAccountId || null,
+    accountKey: String(values?.accountKey || ""),
+    name: String(values?.name || ""),
+    cashValue: Number(values?.cashValue || 0),
+    cashCurrency: String(values?.cashCurrency || "CNY"),
+    positions: (values?.positions || []).map((position: any, index: number) => ({
+      id: String(position.id || `${values?.accountKey || "account"}-${position.symbol || "position"}-${index}`),
+      symbol: String(position.symbol || "").trim().toUpperCase(),
+      name: String(position.name || position.symbol || ""),
+      quantity: Number(position.quantity || 0),
+      costPrice:
+        position.costPrice == null || position.costPrice === ""
+          ? null
+          : Number(position.costPrice),
+      price: Number(position.price || 0),
+      quoteMode: position.quoteMode === "manual" ? "manual" : "automatic",
+      currency: String(position.currency || values?.cashCurrency || "CNY"),
+      sector: String(position.sector || ""),
+    })),
+  };
 }
 
 function BrokerAllocationChart({
@@ -3196,555 +3137,6 @@ function exposureMarket(symbol: string | undefined) {
   if (/^[A-Z][A-Z0-9.-]{0,9}(?:\.(?:US|NYSE|NASDAQ))?$/.test(value))
     return "美股";
   return "未分类";
-}
-
-function HoldingsEditor({
-  accountIndex,
-  fields,
-  values,
-  quotes,
-  setValue,
-  remove,
-  onSaveHolding,
-  requestedEditor,
-  clearRequestedEditor,
-}: {
-  accountIndex: number;
-  fields: Array<{ id: string }>;
-  values: any;
-  quotes: Record<string, MarketQuote>;
-  setValue: any;
-  remove: (index: number) => void;
-  onSaveHolding: () => void;
-  requestedEditor: { index: number; token: number } | null;
-  clearRequestedEditor: () => void;
-}) {
-  const path = `accounts.${accountIndex}`;
-  const [editing, setEditing] = useState<{
-    index: number;
-    isNew: boolean;
-  } | null>(null);
-  const [cashEditing, setCashEditing] = useState(false);
-  useEffect(() => {
-    if (requestedEditor && fields[requestedEditor.index]) {
-      setEditing({ index: requestedEditor.index, isNew: true });
-      clearRequestedEditor();
-    }
-  }, [requestedEditor, fields, clearRequestedEditor]);
-  return (
-    <>
-      <div className="holdings-editor">
-        <div className="holding-list-head">
-          <span>标的</span>
-          <span>数量</span>
-          <span>成本价</span>
-          <span>最新价</span>
-          <span>最新市值</span>
-          <span>浮动盈亏</span>
-        </div>
-        {fields.map((field, index) => {
-          const position = values?.positions?.[index];
-          const valuation = positionValuation(position, quotes);
-          const currency = inferCurrency(
-            position?.symbol,
-            position?.currency || values?.cashCurrency,
-          );
-          return (
-            <button
-              type="button"
-              className="holding-item holding-row-button"
-              onClick={() => setEditing({ index, isNew: false })}
-              key={field.id}
-              aria-label={`编辑 ${position?.name || position?.symbol || "未选择标的"}`}
-            >
-              <div className="holding-asset">
-                <div className="asset-identity">
-                  <strong>{position?.name || "未选择标的"}</strong>
-                  <small>{position?.symbol || "点击选择证券"}</small>
-                </div>
-                <div className="asset-meta">
-                  <span>{inferMarket(position?.symbol)}</span>
-                  <b>{currency}</b>
-                </div>
-              </div>
-              <HoldingValue
-                label="数量"
-                value={numberLabel(Number(position?.quantity || 0))}
-              />
-              <HoldingValue
-                label="成本"
-                value={
-                  Number(position?.costPrice) > 0
-                    ? numberLabel(Number(position.costPrice))
-                    : "—"
-                }
-              />
-              <HoldingValue
-                label="最新"
-                value={
-                  valuation.latest > 0 ? numberLabel(valuation.latest) : "—"
-                }
-                note={valuation.automatic ? undefined : "手工"}
-              />
-              <HoldingValue
-                label="市值"
-                value={money(valuation.marketValue, currency)}
-                className="holding-market-value"
-              />
-              <HoldingValue
-                label="盈亏"
-                value={pnlLabel(valuation, currency)}
-                className={`holding-pnl ${pnlClass(valuation.pnl)}`}
-              />
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          className="holding-item holding-row-button cash-item"
-          onClick={() => setCashEditing(true)}
-          aria-label="编辑现金"
-        >
-          <div className="cash-identity">
-            <strong>现金</strong>
-            <small>CASH</small>
-          </div>
-          <HoldingValue label="币种" value={values?.cashCurrency || "CNY"} />
-          <HoldingValue
-            label="金额"
-            value={money(
-              Number(values?.cashValue || 0),
-              values?.cashCurrency || "CNY",
-            )}
-            className="cash-value-cell"
-          />
-        </button>
-      </div>
-      {editing && (
-        <HoldingEditModal
-          position={values?.positions?.[editing.index]}
-          quotes={quotes}
-          isNew={editing.isNew}
-          onClose={() => {
-            if (editing.isNew) remove(editing.index);
-            setEditing(null);
-          }}
-          onDelete={() => {
-            remove(editing.index);
-            setEditing(null);
-          }}
-          onSave={(draft) => {
-            for (const [key, value] of Object.entries(draft))
-              setValue(`${path}.positions.${editing.index}.${key}`, value, {
-                shouldDirty: true,
-              });
-            setEditing(null);
-            onSaveHolding();
-          }}
-        />
-      )}
-      {cashEditing && (
-        <CashEditModal
-          currency={values?.cashCurrency || "CNY"}
-          value={Number(values?.cashValue || 0)}
-          onClose={() => setCashEditing(false)}
-          onSave={(currency, value) => {
-            setValue(`${path}.cashCurrency`, currency, { shouldDirty: true });
-            setValue(`${path}.cashValue`, value, { shouldDirty: true });
-            setCashEditing(false);
-          }}
-        />
-      )}
-    </>
-  );
-}
-
-function HoldingValue({
-  label,
-  value,
-  note,
-  className = "",
-}: {
-  label: string;
-  value: string;
-  note?: string;
-  className?: string;
-}) {
-  return (
-    <div className={`holding-value ${className}`}>
-      <small>{label}</small>
-      <b>{value}</b>
-      {note && <em>{note}</em>}
-    </div>
-  );
-}
-
-function HoldingEditModal({
-  position,
-  quotes,
-  isNew,
-  onClose,
-  onDelete,
-  onSave,
-}: {
-  position: any;
-  quotes: Record<string, MarketQuote>;
-  isNew: boolean;
-  onClose: () => void;
-  onDelete: () => void;
-  onSave: (value: {
-    symbol: string;
-    name: string;
-    currency: string;
-    sector: string;
-    quantity: number;
-    costPrice: number | null;
-    price: number;
-    quoteMode: "automatic" | "manual";
-  }) => void;
-}) {
-  const [draft, setDraft] = useState({
-    symbol: String(position?.symbol || ""),
-    name: String(position?.name || ""),
-    currency: String(position?.currency || "CNY"),
-    sector: String(position?.sector || ""),
-    quantity: String(position?.quantity ?? ""),
-    costPrice: position?.costPrice == null ? "" : String(position.costPrice),
-    price: String(position?.price ?? ""),
-    quoteMode:
-      position?.quoteMode === "manual" || position?.quote_mode === "manual"
-        ? ("manual" as const)
-        : ("automatic" as const),
-  });
-  const valuation = positionValuation(
-    {
-      ...position,
-      ...draft,
-      quantity: Number(draft.quantity || 0),
-      costPrice: optionalNumberFromInput(draft.costPrice),
-      price: Number(draft.price || 0),
-      quoteMode: draft.quoteMode,
-    },
-    quotes,
-  );
-  const save = () => {
-    if (!draft.symbol.trim()) return;
-    onSave({
-      symbol: draft.symbol.trim().toUpperCase(),
-      name: draft.name.trim() || draft.symbol.trim().toUpperCase(),
-      currency: draft.currency,
-      sector: draft.sector,
-      quantity: numberFromInput(draft.quantity),
-      costPrice: optionalNumberFromInput(draft.costPrice),
-      price: valuation.automatic
-        ? valuation.latest
-        : numberFromInput(draft.price),
-      quoteMode: draft.quoteMode,
-    });
-  };
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <section
-        className="modal holding-edit-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={isNew ? "添加持仓" : "编辑持仓"}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <button
-          type="button"
-          className="modal-close"
-          aria-label="关闭"
-          onClick={onClose}
-        >
-          ×
-        </button>
-        <p className="eyebrow">{isNew ? "NEW HOLDING" : "EDIT HOLDING"}</p>
-        <h2>{isNew ? "添加持仓" : "编辑持仓"}</h2>
-        <label className="holding-quote-mode switch-row">
-          <input
-            type="checkbox"
-            checked={draft.quoteMode === "manual"}
-            onChange={(event) =>
-              setDraft((current) => ({
-                ...current,
-                quoteMode: event.target.checked ? "manual" : "automatic",
-                price:
-                  event.target.checked && valuation.latest > 0
-                    ? String(valuation.latest)
-                    : current.price,
-              }))
-            }
-          />
-          <span>
-            <b>手动更改价格</b>
-            <small>
-              开启后不再自动获取该标的行情，价格只会在这里手工保存时变化。
-            </small>
-          </span>
-        </label>
-        <SecuritySearch
-          position={draft}
-          onChoose={(item) =>
-            setDraft((current) => ({
-              ...current,
-              symbol: item.symbol,
-              name: item.name,
-              currency: item.currency,
-              sector: "",
-              price: item.price > 0 ? String(item.price) : current.price,
-            }))
-          }
-        />
-        <div className="form-grid holding-edit-fields">
-          <Field label="行业板块">
-            <select
-              value={draft.sector}
-              onChange={(event) =>
-                setDraft((current) => ({
-                  ...current,
-                  sector: event.target.value,
-                }))
-              }
-            >
-              <option value="">未分类</option>
-              {sectorOptions.map((sector) => (
-                <option value={sector} key={sector}>
-                  {sector}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="持仓数量" required>
-            <NumericInput
-              value={draft.quantity}
-              onChange={(event) =>
-                setDraft((current) => ({
-                  ...current,
-                  quantity: event.target.value,
-                }))
-              }
-            />
-          </Field>
-          <Field label="成本价">
-            <NumericInput
-              placeholder="可留空"
-              value={draft.costPrice}
-              onChange={(event) =>
-                setDraft((current) => ({
-                  ...current,
-                  costPrice: event.target.value,
-                }))
-              }
-            />
-          </Field>
-          {valuation.automatic ? (
-            <div className="holding-live-quote">
-              <small>最新价</small>
-              <b>
-                {numberLabel(valuation.latest)} {draft.currency}
-              </b>
-              <span>{quoteNote(valuation.quote)}</span>
-            </div>
-          ) : (
-            <Field
-              label={
-                draft.quoteMode === "manual"
-                  ? "手动价格"
-                  : "最新价（行情获取失败，可暂时填写）"
-              }
-            >
-              <NumericInput
-                value={draft.price}
-                onChange={(event) =>
-                  setDraft((current) => ({
-                    ...current,
-                    price: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-          )}
-        </div>
-        <div className="holding-edit-preview">
-          <span>预估市值</span>
-          <b>{money(valuation.marketValue, draft.currency)}</b>
-        </div>
-        <div className="actions holding-edit-actions">
-          {!isNew && (
-            <button
-              type="button"
-              className="button-ghost danger"
-              onClick={onDelete}
-            >
-              删除持仓
-            </button>
-          )}
-          <button type="button" className="secondary" onClick={onClose}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="primary"
-            disabled={!draft.symbol.trim()}
-            onClick={save}
-          >
-            保存持仓
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function SecuritySearch({
-  position,
-  onChoose,
-}: {
-  position: { symbol: string; name: string };
-  onChoose: (item: MarketSearchResult) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const [debounced, setDebounced] = useState("");
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(query.trim()), 180);
-    return () => clearTimeout(timer);
-  }, [query]);
-  const search = useQuery({
-    queryKey: ["market-search", debounced],
-    queryFn: () => api.marketSearch(debounced),
-    enabled: debounced.length > 0,
-    staleTime: 60_000,
-  });
-  const choose = (item: MarketSearchResult) => {
-    onChoose(item);
-    setQuery("");
-    setDebounced("");
-  };
-  return (
-    <div className="holding-security-search">
-      {position.symbol && (
-        <div className="selected-security">
-          <span>
-            <strong>{position.name || position.symbol}</strong>
-            <small>{position.symbol}</small>
-          </span>
-          <b>已选择</b>
-        </div>
-      )}
-      <div className="position-picker">
-        <input
-          autoFocus={isEmptySecurity(position)}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={
-            position.symbol ? "输入名称或代码可更换标的" : "输入代码或名称搜索"
-          }
-          aria-label="搜索标的"
-        />
-        {debounced && (
-          <div className="picker-results">
-            {search.isFetching ? (
-              <p>正在搜索…</p>
-            ) : search.data?.items.length ? (
-              search.data.items.map((item) => (
-                <button
-                  type="button"
-                  key={item.symbol}
-                  onClick={() => choose(item)}
-                >
-                  <span>
-                    <strong>{item.name}</strong>
-                    <small>
-                      {item.symbol} · {item.market}
-                    </small>
-                    <small className="quote-source">
-                      {item.price ? quotePriceMeta(item) : "无可用价格"}
-                    </small>
-                  </span>
-                  <b>{item.price ? numberLabel(item.price) : "—"}</b>
-                </button>
-              ))
-            ) : (
-              <p>没有找到匹配标的</p>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function isEmptySecurity(position: { symbol: string }) {
-  return !position.symbol;
-}
-
-function CashEditModal({
-  currency,
-  value,
-  onClose,
-  onSave,
-}: {
-  currency: string;
-  value: number;
-  onClose: () => void;
-  onSave: (currency: string, value: number) => void;
-}) {
-  const [nextCurrency, setNextCurrency] = useState(currency);
-  const [nextValue, setNextValue] = useState(String(value));
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <section
-        className="modal holding-edit-modal cash-edit-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="编辑现金"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <button
-          type="button"
-          className="modal-close"
-          aria-label="关闭"
-          onClick={onClose}
-        >
-          ×
-        </button>
-        <p className="eyebrow">CASH</p>
-        <h2>编辑现金</h2>
-        <div className="form-grid">
-          <Field label="币种">
-            <select
-              value={nextCurrency}
-              onChange={(event) => setNextCurrency(event.target.value)}
-            >
-              <option>CNY</option>
-              <option>HKD</option>
-              <option>USD</option>
-            </select>
-          </Field>
-          <Field label="金额">
-            <NumericInput
-              autoFocus
-              value={nextValue}
-              onChange={(event) => setNextValue(event.target.value)}
-            />
-          </Field>
-        </div>
-        <div className="actions">
-          <button type="button" className="secondary" onClick={onClose}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="primary"
-            onClick={() => onSave(nextCurrency, numberFromInput(nextValue))}
-          >
-            确定
-          </button>
-        </div>
-      </section>
-    </div>
-  );
 }
 
 type PositionValuation = {
