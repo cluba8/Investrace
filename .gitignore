@@ -25,6 +25,10 @@
 *.pem
 *.swp
 
+# local Agent development configuration
+/.agent/
+/.agents/
+
 # debug
 npm-debug.log*
 yarn-debug.log*

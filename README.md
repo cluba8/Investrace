@@ -306,7 +306,7 @@ SMTP_PASS=replace-with-app-password
 
 安装、开发服务 8799 覆盖、项目级安装范围、新会话加载、首次浏览器授权、`quoteFreshness` 验证、配置冲突处理和卸载均集中在[新用户端到端安装指南](plugins/investrace/GETTING_STARTED.md)。写操作仍由服务端强制逐操作确认、精确确认字段和幂等键；MCP 工具注解不会降低授权要求。
 
-仓库内 `.agents/skills/investrace/scripts/investrace-client.mjs` 仅保留为开发诊断后备，不再是消费者的日常入口。
+插件内 `plugins/investrace/scripts/investrace-client.mjs` 仅作为开发诊断后备，不是消费者的日常入口。
 
 纪律的查询、验证、版本、状态、来源与合规写入同样使用独立确认和幂等审计；`investrace_context` 只返回紧凑的有效纪律摘要，完整内容应按场景或工具类型查询。完整契约见 [Agent API OpenAPI](openapi/agent-api.yaml)。新的客户端变量使用 `INVESTRACE_*` 前缀，旧的 `INVESTMENT_JOURNAL_*` 名称仍作为兼容别名。
 
@@ -380,8 +380,7 @@ npm run build
 - `packages/domain/`：组合计算、决策完整度和 Markdown 固化逻辑
 - `db/schema.ts`：Drizzle 数据模型
 - `drizzle/`：SQLite 数据库迁移
-- `.agents/skills/investrace/`：Agent Skill、客户端和 API 参考
-- `plugins/investrace/`：自包含 MCP 插件、workspace 安装器、工具 schema 和安装文档
+- `plugins/investrace/`：自包含 Agent Skill、MCP 插件、workspace 安装器、工具 schema 和安装文档
 - `openapi/market-data-provider.yaml`：外部数据 Provider 的公开 HTTP 契约
 
 贡献约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
