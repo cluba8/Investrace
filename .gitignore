@@ -53,5 +53,6 @@ next-env.d.ts
 /docs/
 /outputs/
 /work/
+/backups/
 /private-trade-records/
 /*.avif
