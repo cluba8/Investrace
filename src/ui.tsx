@@ -44,6 +44,7 @@ import {
   type DividendDragItem,
 } from "./components/dividend-drag-scatter";
 import { PortfolioValueHistoryChart } from "./components/portfolio-value-history-chart";
+import { calculatePortfolioDailyPerformance } from "./lib/portfolio-daily-performance";
 import { NumericInput } from "./components/numeric-input";
 import { NotificationCenter } from "./notifications-ui";
 import {
@@ -1185,6 +1186,7 @@ export function PortfolioPage() {
     watch,
     reset,
     setValue,
+    getValues,
     formState: { isDirty },
   } = useForm({ defaultValues: defaults });
   const snapshotId = data?.portfolio?.id;
@@ -1252,7 +1254,7 @@ export function PortfolioPage() {
     overviewCurrency,
     fxQuery.data?.ratesPerUsd,
   );
-  const dailyPerformance = portfolioDailyPerformance(
+  const dailyPerformance = calculatePortfolioDailyPerformance(
     values.accounts || [],
     quoteMap,
     overviewCurrency,
@@ -1329,6 +1331,9 @@ export function PortfolioPage() {
       setSaveMessage("新组合快照已保存");
     },
   });
+  const saveCurrentPortfolio = () => {
+    queueMicrotask(() => mutation.mutate(getValues()));
+  };
   const imageImport = useMutation({
     mutationFn: api.importPortfolioImage,
     onSuccess: (result) => {
@@ -1473,6 +1478,15 @@ export function PortfolioPage() {
           }
           dailyAmount={dailyPerformance?.amount}
           dailyPercent={dailyPerformance?.percent}
+          dailyCoverage={
+            dailyPerformance
+              ? {
+                  calculated: dailyPerformance.calculatedCount,
+                  total: dailyPerformance.eligibleCount,
+                  missingSymbols: dailyPerformance.missingSymbols,
+                }
+              : undefined
+          }
           loading={historyQuery.isLoading}
           error={Boolean(historyQuery.error)}
         />
@@ -1556,6 +1570,7 @@ export function PortfolioPage() {
                 quotes={quoteMap}
                 fx={fxQuery.data}
                 fxError={Boolean(fxQuery.error)}
+                onSaveHolding={saveCurrentPortfolio}
                 removeAccount={() => removeAccount(index)}
                 canRemove={accountFields.length > 1}
               />
@@ -2560,6 +2575,7 @@ function BrokerAccountEditor({
   quotes,
   fx,
   fxError,
+  onSaveHolding,
   removeAccount,
   canRemove,
 }: {
@@ -2572,6 +2588,7 @@ function BrokerAccountEditor({
   quotes: Record<string, MarketQuote>;
   fx?: MarketFx;
   fxError: boolean;
+  onSaveHolding: () => void;
   removeAccount: () => void;
   canRemove: boolean;
 }) {
@@ -2682,6 +2699,7 @@ function BrokerAccountEditor({
             quotes={quotes}
             setValue={setValue}
             remove={remove}
+            onSaveHolding={onSaveHolding}
             requestedEditor={requestedEditor}
             clearRequestedEditor={() => setRequestedEditor(null)}
           />
@@ -3187,6 +3205,7 @@ function HoldingsEditor({
   quotes,
   setValue,
   remove,
+  onSaveHolding,
   requestedEditor,
   clearRequestedEditor,
 }: {
@@ -3196,6 +3215,7 @@ function HoldingsEditor({
   quotes: Record<string, MarketQuote>;
   setValue: any;
   remove: (index: number) => void;
+  onSaveHolding: () => void;
   requestedEditor: { index: number; token: number } | null;
   clearRequestedEditor: () => void;
 }) {
@@ -3319,6 +3339,7 @@ function HoldingsEditor({
                 shouldDirty: true,
               });
             setEditing(null);
+            onSaveHolding();
           }}
         />
       )}
@@ -3568,7 +3589,7 @@ function HoldingEditModal({
             disabled={!draft.symbol.trim()}
             onClick={save}
           >
-            确定
+            保存持仓
           </button>
         </div>
       </section>
@@ -3763,59 +3784,6 @@ function positionValuation(
     marketValue: latest * quantity,
     pnl,
     pnlPct: cost && pnl != null ? ((latest - cost) / cost) * 100 : null,
-  };
-}
-function portfolioDailyPerformance(
-  accounts: any[],
-  quotes: Record<string, MarketQuote>,
-  currency: CurrencyCode,
-  rates: FxRatesPerUsd | undefined,
-  currentTotal: number,
-) {
-  let amount = 0;
-  for (const account of accounts) {
-    for (const position of account.positions || []) {
-      if (
-        position?.quoteMode === "manual" ||
-        position?.quote_mode === "manual"
-      )
-        continue;
-      const quote =
-        quotes[
-          String(position.symbol || "")
-            .trim()
-            .toUpperCase()
-        ];
-      const price = Number(quote?.price);
-      const changePct =
-        quote?.changePct == null ? NaN : Number(quote.changePct);
-      const quantity = Number(position.quantity || 0);
-      if (quantity <= 0) continue;
-      if (
-        quote?.status !== "available" ||
-        !Number.isFinite(price) ||
-        !Number.isFinite(changePct) ||
-        1 + changePct / 100 <= 0
-      )
-        return null;
-      const localAmount = (price - price / (1 + changePct / 100)) * quantity;
-      const converted = convertCurrencyAmount(
-        localAmount,
-        inferCurrency(
-          position.symbol,
-          position.currency || account.cashCurrency,
-        ),
-        currency,
-        rates,
-      );
-      if (converted == null) return null;
-      amount += converted;
-    }
-  }
-  const previousTotal = currentTotal - amount;
-  return {
-    amount,
-    percent: previousTotal ? (amount / previousTotal) * 100 : null,
   };
 }
 function numberLabel(value: number) {
