@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, type NotificationRule, type SmtpSettings } from "./lib/api";
+import { publicPath } from "./lib/base-path";
 
 const statusLabel:Record<string,string>={active:"等待触发",triggered:"已触发",cancelled:"已取消",expired:"已过期"};
 
@@ -47,7 +48,7 @@ function WebPushPanel(){
   const client=useQueryClient();
   const query=useQuery({queryKey:["web-push"],queryFn:api.webPushStatus});
   const [supported,setSupported]=useState(false);const [subscribed,setSubscribed]=useState(false);const [notice,setNotice]=useState("");
-  useEffect(()=>{setSupported("serviceWorker" in navigator&&"PushManager" in window&&"Notification" in window);if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").then(async registration=>{await registration.update();return registration.pushManager.getSubscription();}).then(subscription=>setSubscribed(Boolean(subscription))).catch(()=>setSupported(false));const onMessage=(event:MessageEvent)=>{if(event.data?.type==="INVESTRACE_PUSH_RECEIVED")setNotice(`浏览器已收到远程 Push：${event.data.title}`);};navigator.serviceWorker?.addEventListener("message",onMessage);return()=>navigator.serviceWorker?.removeEventListener("message",onMessage);},[]);
+  useEffect(()=>{setSupported("serviceWorker" in navigator&&"PushManager" in window&&"Notification" in window);if("serviceWorker" in navigator)navigator.serviceWorker.register(publicPath("/sw.js")).then(async registration=>{await registration.update();return registration.pushManager.getSubscription();}).then(subscription=>setSubscribed(Boolean(subscription))).catch(()=>setSupported(false));const onMessage=(event:MessageEvent)=>{if(event.data?.type==="INVESTRACE_PUSH_RECEIVED")setNotice(`浏览器已收到远程 Push：${event.data.title}`);};navigator.serviceWorker?.addEventListener("message",onMessage);return()=>navigator.serviceWorker?.removeEventListener("message",onMessage);},[]);
   const enable=useMutation({mutationFn:async()=>{
     if(!query.data?.configured||!query.data.publicKey)throw new Error("服务端尚未配置 Web Push");
     const permission=await Notification.requestPermission();if(permission!=="granted")throw new Error("通知权限未获允许");
@@ -57,7 +58,7 @@ function WebPushPanel(){
   },onSuccess:()=>{setSubscribed(true);setNotice("当前设备已开启实时 Push 通知");query.refetch();}});
   const disable=useMutation({mutationFn:async()=>{const registration=await navigator.serviceWorker.ready;const subscription=await registration.pushManager.getSubscription();if(subscription){await api.unsubscribeWebPush(subscription.endpoint);await subscription.unsubscribe();}},onSuccess:()=>{setSubscribed(false);setNotice("当前设备已关闭 Push 通知");query.refetch();}});
   const test=useMutation({mutationFn:api.testWebPush,onSuccess:result=>setNotice(`Push 网关已接收 ${result.sent} 台设备的测试消息${result.failed?`，${result.failed} 台失败`:"。正在等待浏览器回执…"}`)});
-  const testLocal=useMutation({mutationFn:async()=>{const registration=await navigator.serviceWorker.ready;await registration.showNotification("投轨本机通知测试",{body:"如果看到这条，说明 macOS 允许 Chrome 展示通知。",icon:"/icon-192.png",tag:"investrace-local-test",requireInteraction:true});return true;},onSuccess:()=>setNotice("已请求 macOS 展示本机通知；若仍无弹窗，请在系统设置 → 通知 → Google Chrome 中开启“允许通知”。")});
+  const testLocal=useMutation({mutationFn:async()=>{const registration=await navigator.serviceWorker.ready;await registration.showNotification("投轨本机通知测试",{body:"如果看到这条，说明 macOS 允许 Chrome 展示通知。",icon:publicPath("/icon-192.png"),tag:"investrace-local-test",requireInteraction:true});return true;},onSuccess:()=>setNotice("已请求 macOS 展示本机通知；若仍无弹窗，请在系统设置 → 通知 → Google Chrome 中开启“允许通知”。")});
   const configure=useMutation({mutationFn:api.configureWebPush,onSuccess:async()=>{setNotice("VAPID 密钥已在本机生成");await client.invalidateQueries({queryKey:["web-push"]});}});
   const error=(query.error||enable.error||disable.error||test.error||testLocal.error||configure.error) as Error|null;
   return <section className="panel push-settings-panel"><div className="smtp-settings-head"><div><h2>实时 Push 通知</h2><p>网页关闭后仍可在锁屏和通知中心收到提醒；iPhone 需先将投轨添加到主屏幕。</p></div><span className={`smtp-status ${subscribed?"ready":"missing"}`}>{subscribed?"本设备已开启":"本设备未开启"}</span></div>

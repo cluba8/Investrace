@@ -4,6 +4,7 @@ import BetterSqlite3 from "better-sqlite3";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
+import { readMigrationFiles } from "drizzle-orm/migrator";
 import * as schema from "../db/schema";
 
 export type AppDatabase = BetterSQLite3Database<typeof schema>;
@@ -17,7 +18,19 @@ export function assertSafeDatabaseForProfile(filename:string,profile=process.env
   if(productionPaths.includes(resolved))throw new Error(`开发环境拒绝连接正式数据库：${resolved}`);
 }
 
-export function openDatabase(filename = process.env.DATABASE_PATH || defaultDatabasePath) {
+const migrationsFolder=resolve("drizzle");
+
+export function requiredBusinessSchemaVersion(){
+  return readMigrationFiles({migrationsFolder}).at(-1)?.folderMillis??0;
+}
+
+export function currentBusinessSchemaVersion(sqlite:BetterSqlite3.Database){
+  const table=sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__drizzle_migrations'").get();
+  if(!table)return 0;
+  return Number(sqlite.prepare("SELECT COALESCE(MAX(created_at), 0) FROM __drizzle_migrations").pluck().get());
+}
+
+export function openDatabase(filename = process.env.DATABASE_PATH || defaultDatabasePath,options:{migrate?:boolean}={}) {
   assertSafeDatabaseForProfile(filename);
   const resolved = filename === ":memory:" ? filename : resolve(filename);
   if (resolved !== ":memory:") mkdirSync(dirname(resolved), { recursive: true });
@@ -27,7 +40,7 @@ export function openDatabase(filename = process.env.DATABASE_PATH || defaultData
   sqlite.pragma("foreign_keys = ON");
 
   const db = drizzle(sqlite, { schema });
-  migrate(db, { migrationsFolder: resolve("drizzle") });
+  if(options.migrate!==false)migrate(db,{migrationsFolder});
   return { db, sqlite, filename: resolved };
 }
 

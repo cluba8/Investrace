@@ -69,9 +69,11 @@ export type ExecutionLegProgress={decisionLegId:string|null;symbol:string;action
 export type ExecutionProgress={scope:"single_leg"|"per_leg";comparable:boolean;byLeg:ExecutionLegProgress[];executedQuantity:number|null;plannedQuantity:number|null;remainingQuantity:number|null;completionPercent:number|null;averagePrice:number|null;priceDeviationPercent:number|null;entryPlannedQuantity:number|null;grossBuyQuantity:number|null;grossSellQuantity:number|null;grossEntryQuantity:number|null;grossExitQuantity:number|null;openQuantity:number|null;hedgeBuyQuantity:number|null;hedgeSellQuantity:number|null;adjustmentBuyQuantity:number|null;adjustmentSellQuantity:number|null;entryCompletionPercent:number|null;exitCompletionPercent:number|null};
 export type DecisionDetail = Decision & { portfolioSummary: string; portfolioSnapshot:Portfolio|null;executions: Array<Record<string, unknown>>; reviews: Array<Record<string, string | number | boolean | null>>; corrections:Array<Record<string,unknown>>;executionAttributions:Array<Record<string,unknown>>;executionReplayRuns:Array<Record<string,unknown>&{steps?:Array<Record<string,unknown>>}>;amendments:Array<Record<string,unknown>>;investmentCase:InvestmentCase|null;caseDecisions:Decision[];executionProgress:ExecutionProgress };
 
+import { publicPath } from "./base-path";
+
 const API_BASE_URL = String(process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "");
 
-export function apiUrl(path: string) { return `${API_BASE_URL}${path}`; }
+export function apiUrl(path: string) { return API_BASE_URL?`${API_BASE_URL}${path}`:publicPath(path); }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);

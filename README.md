@@ -38,7 +38,7 @@
 | 🤖 | **Agent API 与 Skill** | 在与agent讨论决策后让 Agent 直接记录决策、成交和提醒 |
 
 > [!IMPORTANT]
-> 当前版本通过源码运行，尚未提供桌面安装包。它面向本地单用户场景，没有网站登录系统；默认仅监听本机，请勿将 Web 或普通 API 端口直接暴露到公网。
+> 当前版本通过源码运行，尚未提供桌面安装包。默认 `local` 模式面向本地单用户且没有网站登录；`gateway` 模式只能作为 LLMAY Portal 后方的受保护资源服务运行。两种模式都不应把 Fastify API 直接暴露到公网。
 
 ## 部分界面展示
 
@@ -325,17 +325,42 @@ npm start
 npm run start:api
 ```
 
-局域网模式必须显式启用：
-
-```bash
-npm run dev:lan
-# 或在完成构建后
-npm run start:lan
-```
-
-局域网命令会把无登录的 Web 和普通 API 暴露给同一网络中的设备，只能在可信网络中使用。云端或多用户部署需要先补充身份认证、授权、TLS、限流和数据隔离。
+`local` 模式只允许监听 `127.0.0.1`、`::1` 或 `localhost`。需要从其他设备或网络访问时，必须使用下述 `gateway` 模式并由 LLMAY Portal 承担登录、TLS 和入口保护；服务会拒绝以 local 模式监听 `0.0.0.0` 或局域网地址。
 
 所有配置项及默认值见 [`.env.example`](.env.example)。
+
+### 接入 LLMAY Portal
+
+Gateway 构建使用 `/tools/investrace` 公共子路径，并把每个 Portal Subject 路由到独立 SQLite：
+
+```bash
+npm run build:gateway
+AUTH_MODE=gateway \
+OAUTH_ISSUER=https://portal.example.com \
+OAUTH_AUDIENCE=https://portal.example.com/resources/investrace \
+OAUTH_JWKS_URL=https://portal.example.com/api/auth/better/jwks \
+INVESTRACE_PUBLIC_ORIGIN=https://portal.example.com \
+npm run start:gateway
+```
+
+Gateway 模式还会使用 `data/control/investrace-control.sqlite` 和 `data/users/<databaseId>/investrace.sqlite`；路径及连接上限可通过 `.env.example` 中的 `INVESTRACE_*` 变量调整。`GET /healthz` 保持无认证，其他 Web API 按读、写、导出和管理操作分别要求 `investrace:use`、`investrace:write`、`investrace:export` 或 `investrace:admin`。
+
+迁移历史本地数据前，必须从 Portal 管理界面取得稳定 `sub`，先运行只读预览：
+
+```bash
+npm run identity:migrate-local-owner -- --to-sub <portal-subject-id>
+```
+
+确认计数、完整性和目标 Subject 后，停掉所有写入，再显式增加 `--apply`。工具不会改写源 SQLite；它会发布新的用户库、默认撤销旧 Agent Token，并在控制库旁保存不含投资正文和 Token Hash 的审计 Artifact。若目标 Subject 已存在映射，工具会拒绝合并。生产 Portal 注册、OAuth 同步、真实数据迁移、服务重启及部署不由构建命令自动执行。
+
+版本升级后，普通 Gateway 请求不会自动修改既有用户库 schema。先停止服务并预览，再显式执行离线升级；`--apply` 会在控制库旁逐库备份并记录迁移结果：
+
+```bash
+npm run db:migrate-users
+npm run db:migrate-users -- --apply
+```
+
+完整设计、威胁边界和验收矩阵见 [LLMAY_AUTH_MIGRATION_PLAN.md](LLMAY_AUTH_MIGRATION_PLAN.md)。
 
 ### 开发版与正式版隔离
 

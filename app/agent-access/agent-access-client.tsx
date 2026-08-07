@@ -2,6 +2,7 @@
 
 import { CheckCircle2, KeyRound, ShieldCheck, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { apiUrl } from "../../src/lib/api";
 
 type Pairing = { userCode:string;clientId:string;label:string;scopes:string[];status:string;expiresAt:string;approvedAt:string|null };
 type AgentToken = { id:string;clientId:string;label:string;scopes:string[];createdAt:string;lastUsedAt:string|null;revokedAt:string|null;status:"active"|"revoked" };
@@ -17,14 +18,14 @@ export function AgentAccessClient({initialCode}:{initialCode:string}) {
   const [error,setError]=useState("");
 
   const loadTokens=useCallback(async()=>{
-    const response=await fetch("/api/agent-access/tokens");
+    const response=await fetch(apiUrl("/api/agent-access/tokens"));
     if(response.ok)setTokens((await response.json()).items);
   },[]);
   useEffect(()=>{void loadTokens();},[loadTokens]);
   useEffect(()=>{
     if(!code)return;
     setLoading(true);setError("");
-    fetch(`/api/agent-access/pairings/${encodeURIComponent(code)}`).then(async response=>{
+    fetch(apiUrl(`/api/agent-access/pairings/${encodeURIComponent(code)}`)).then(async response=>{
       const body=await response.json();if(!response.ok)throw new Error(body.error||"无法读取配对请求");setPairing(body);
     }).catch(reason=>setError(reason instanceof Error?reason.message:"无法读取配对请求")).finally(()=>setLoading(false));
   },[code]);
@@ -32,7 +33,7 @@ export function AgentAccessClient({initialCode}:{initialCode:string}) {
   const decide=async(action:"approve"|"deny")=>{
     setWorking(true);setError("");
     try{
-      const response=await fetch(`/api/agent-access/pairings/${encodeURIComponent(code)}/${action}`,{method:"POST"});
+      const response=await fetch(apiUrl(`/api/agent-access/pairings/${encodeURIComponent(code)}/${action}`),{method:"POST"});
       const body=await response.json();if(!response.ok)throw new Error(body.error||"操作失败");
       setPairing(value=>value?{...value,status:body.status,approvedAt:body.approvedAt||null}:value);
       if(action==="approve")setTimeout(()=>void loadTokens(),2500);
@@ -40,7 +41,7 @@ export function AgentAccessClient({initialCode}:{initialCode:string}) {
   };
   const revoke=async(id:string)=>{
     setWorking(true);setError("");
-    try{const response=await fetch(`/api/agent-access/tokens/${id}/revoke`,{method:"POST"});const body=await response.json();if(!response.ok)throw new Error(body.error||"撤销失败");await loadTokens();}
+    try{const response=await fetch(apiUrl(`/api/agent-access/tokens/${id}/revoke`),{method:"POST"});const body=await response.json();if(!response.ok)throw new Error(body.error||"撤销失败");await loadTokens();}
     catch(reason){setError(reason instanceof Error?reason.message:"撤销失败");}finally{setWorking(false);}
   };
 

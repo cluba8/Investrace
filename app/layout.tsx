@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { AppShell } from "./app-shell";
 import { Providers } from "./providers";
 import "./globals.css";
+import { publicPath } from "../src/lib/base-path";
 
 // This local-first app is upgraded in place. Serving a year-cached static shell
 // can leave an open browser pointing at JavaScript chunks from the prior build.
@@ -15,18 +16,18 @@ export const metadata:Metadata={
     title:"投轨",
     description:"记录判断、执行与复盘的个人投资工作台",
     type:"website",
-    images:[{url:"/investrace-overview.png",width:1440,height:620,alt:"投轨总览页面"}],
+    images:[{url:publicPath("/investrace-overview.png"),width:1440,height:620,alt:"投轨总览页面"}],
   },
-  manifest:"/manifest.webmanifest",
+  manifest:publicPath("/manifest.webmanifest"),
   icons:{
     icon:[
-      {url:"/favicon.ico?v=2",type:"image/x-icon",sizes:"32x32"},
-      {url:"/icon.svg",type:"image/svg+xml"},
-      {url:"/icon-32.png",type:"image/png",sizes:"32x32"},
-      {url:"/icon-192.png",type:"image/png",sizes:"192x192"},
+      {url:publicPath("/favicon.ico?v=2"),type:"image/x-icon",sizes:"32x32"},
+      {url:publicPath("/icon.svg"),type:"image/svg+xml"},
+      {url:publicPath("/icon-32.png"),type:"image/png",sizes:"32x32"},
+      {url:publicPath("/icon-192.png"),type:"image/png",sizes:"192x192"},
     ],
-    shortcut:"/favicon.ico?v=2",
-    apple:[{url:"/apple-touch-icon.png",type:"image/png",sizes:"180x180"}],
+    shortcut:publicPath("/favicon.ico?v=2"),
+    apple:[{url:publicPath("/apple-touch-icon.png"),type:"image/png",sizes:"180x180"}],
   }
 };
 export const viewport:Viewport={
