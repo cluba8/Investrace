@@ -13,6 +13,7 @@ export type NotificationDependencies={
   deliverEmail?:(message:EmailMessage)=>Promise<void>;
   deliverPush?:(subscription:{endpoint:string;keys:{p256dh:string;auth:string};expirationTime?:number|null},message:WebPushMessage)=>Promise<void>;
   now?:()=>Date;
+  publicBasePath?:string;
 };
 
 export async function processNotificationRules(db:AppDatabase,owner:string,deps:NotificationDependencies={}){
@@ -35,7 +36,7 @@ export async function processNotificationRules(db:AppDatabase,owner:string,deps:
       const subject=`【定时提醒】${rule.title||"投资计划提醒"}`;
       const displayTime=formatScheduledTime(dueAt,rule.timeZone||"UTC");
       const text=[rule.title||"投资计划提醒","",rule.actionText,"",`计划时间：${displayTime}（${rule.timeZone||"UTC"}）`,`UTC：${dueAt.toISOString()}`,"","系统只负责提醒，尚未执行交易。"].join("\n");
-      await recordDeliveries(db,owner,rule,settings,deliver,deps.deliverPush,{subject,text},now);
+      await recordDeliveries(db,owner,rule,settings,deliver,deps.deliverPush,{subject,text},now,deps.publicBasePath);
       results.push({id:rule.id,status:"triggered"});
       continue;
     }
@@ -63,16 +64,16 @@ export async function processNotificationRules(db:AppDatabase,owner:string,deps:
       "系统只负责提醒，尚未执行交易。请回到投轨记录实际行动或不执行的原因。",
       `行情日期：${observation.sessionDate}`,
     ].join("\n");
-    await recordDeliveries(db,owner,rule,settings,deliver,deps.deliverPush,{subject,text},now);
+    await recordDeliveries(db,owner,rule,settings,deliver,deps.deliverPush,{subject,text},now,deps.publicBasePath);
     results.push({id:rule.id,status:"triggered",price:observation.close});
   }
   return results;
 }
 
-async function recordDeliveries(db:AppDatabase,owner:string,rule:typeof schema.notificationRules.$inferSelect,settings:typeof schema.notificationSettings.$inferSelect|undefined,deliverEmail:(message:EmailMessage)=>Promise<void>,deliverPush:NotificationDependencies["deliverPush"],message:{subject:string;text:string},attemptedAt:string){
+async function recordDeliveries(db:AppDatabase,owner:string,rule:typeof schema.notificationRules.$inferSelect,settings:typeof schema.notificationSettings.$inferSelect|undefined,deliverEmail:(message:EmailMessage)=>Promise<void>,deliverPush:NotificationDependencies["deliverPush"],message:{subject:string;text:string},attemptedAt:string,publicBasePath=""){
   await Promise.all([
     recordEmailDelivery(db,rule,settings,deliverEmail,message,attemptedAt),
-    recordWebPushDeliveries(db,owner,rule,deliverPush||sendWebPush,{title:message.subject,body:rule.actionText,url:rule.decisionId?`/decisions/${rule.decisionId}`:"/notifications",tag:`investrace-${rule.id}`},attemptedAt),
+    recordWebPushDeliveries(db,owner,rule,deliverPush||sendWebPush,{title:message.subject,body:rule.actionText,url:`${publicBasePath}${rule.decisionId?`/decisions/${rule.decisionId}`:"/notifications"}`,tag:`investrace-${rule.id}`},attemptedAt),
   ]);
 }
 

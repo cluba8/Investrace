@@ -1,2 +1,3 @@
 import { redirect } from "next/navigation";
-export default function Page(){redirect("/actions#monitoring")}
+import { publicPath } from "../../src/lib/base-path";
+export default function Page(){redirect(publicPath("/actions#monitoring"))}

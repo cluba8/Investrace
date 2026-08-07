@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
+import BetterSqlite3 from "better-sqlite3";
 import { buildApp, marketQuoteMatches, mergeMarketSearchResults, searchSymbolCandidate } from "./index";
 import {createDisabledMarketDataProvider} from "./market-data";
 
@@ -67,6 +68,24 @@ const completeDecision = {
 };
 
 describe("Investrace API", () => {
+  it("exports only child rows reachable from the current owner",async()=>{
+    const directory=mkdtempSync(join(tmpdir(),"investrace-export-owner-"));const databasePath=join(directory,"investrace.sqlite");
+    try{
+      const app=await buildApp({databasePath});apps.push(app);
+      await createPortfolio(app);
+      const outsider=new BetterSqlite3(databasePath);
+      try{
+        outsider.prepare("INSERT INTO portfolio_snapshots(id,user_id,total_value,cash_value,currency,source,created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run("outsider-snapshot","other-user",999,999,"USD","test","2026-08-07T00:00:00.000Z");
+        outsider.prepare("INSERT INTO snapshot_accounts(id,snapshot_id,account_key,name,cash_value,cash_currency) VALUES (?, ?, ?, ?, ?, ?)").run("outsider-account","outsider-snapshot","other-account","Other",999,"USD");
+        outsider.prepare("INSERT INTO snapshot_positions(id,snapshot_id,account_id,symbol,name,quantity,price,quote_mode,instrument_type,contract_multiplier,market_value,weight,currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run("outsider-position","outsider-snapshot","outsider-account","SECRET","Secret",1,999,"manual","equity",1,999,100,"USD");
+      }finally{outsider.close();}
+      const exported=(await app.inject({method:"GET",url:"/api/export"})).json();
+      expect(exported.portfolioSnapshots.some((item:{id:string})=>item.id==="outsider-snapshot")).toBe(false);
+      expect(exported.snapshotAccounts.some((item:{id:string})=>item.id==="outsider-account")).toBe(false);
+      expect(exported.snapshotPositions.some((item:{id:string})=>item.id==="outsider-position")).toBe(false);
+    }finally{rmSync(directory,{recursive:true,force:true});}
+  });
+
   it("records actual dividends and separates announced from baseline estimates",async()=>{
     const app=await testApp();const year=new Date().getFullYear();
     await app.inject({method:"POST",url:"/api/portfolio/snapshots",payload:{currency:"CNY",source:"manual",accounts:[{accountKey:"broker-a",name:"券商A",cashValue:0,cashCurrency:"CNY",positions:[{symbol:"510880.SS",name:"红利ETF",quantity:1000,price:3,currency:"CNY"}]}]}});
